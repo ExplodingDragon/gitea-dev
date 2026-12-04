@@ -198,7 +198,7 @@ SSH、Web IDE 和生命周期命令由 Agent 显式传入授权变量，登录 s
 
 `onCreateCommand`、`updateContentCommand` 和 `postCreateCommand` 属于首次创建，`initializeCommand` 与 `postStartCommand` 在创建和恢复执行。`postAttachCommand` 用于通过身份、请求和目标检查的有效连接；启用 Web IDE 后，每次创建或恢复启动提供方也计为一次平台连接。Web IDE 和其 `postAttachCommand` 的失败记录日志，基础访问能力独立决定环境是否 ready。Agent 持久化当前操作的开始及结果，使 Manager 重连只重复上报而不重放同一次命令；执行结果未知时报告错误并进入生命周期清理。
 
-`${localEnv:VAR}` 和 `${env:VAR}` 与 `initializeCommand` 共用 Agent 明确提供的宿主环境：`HOME`、`USER`、`LOGNAME`，以及已设置的 `PATH`、`SHELL`、`SSL_CERT_FILE`、`NODE_EXTRA_CA_CERTS` 和模板标准代理变量。CA 变量提供平台出站信任，合并方式见[出站网络与证书](#出站网络与证书)；显式选择环境变量避免把 Pod 中的控制面身份带入仓库命令。`${devcontainerId}` 从 Codespace 稳定身份生成，重建后保持不变。
+`${localEnv:VAR}` 和 `${env:VAR}` 与 `initializeCommand` 共用 Agent 明确提供的宿主环境：`HOME`、`USER`、`LOGNAME`，以及已设置的 `PATH`、`SHELL`、`SSL_CERT_FILE`、`NODE_EXTRA_CA_CERTS` 和模板标准代理变量。Git 的进程级配置同时提供当前 Gitea 的 HTTP helper、SSH 命令和 CA 路径，使宿主初始化命令中的 Git 操作取得与初始克隆相同的授权；这些配置引用外层凭据文件，Token 正文仍保存在内存卷。CA 合并方式见[出站网络与证书](#出站网络与证书)；显式选择环境变量避免把 Pod 中的控制面身份带入仓库命令。`${devcontainerId}` 从 Codespace 稳定身份生成，重建后保持不变。
 
 Compose 未声明 `workspaceFolder` 时使用 `/`。服务与容器保持一对一映射，使 `db:5432` 指向对应服务，而普通端口和 localhost 指向主容器。映射缺失或目标不唯一时在用户生命周期命令前报错，因为端口转发需要确定目标；该映射属于 Runtime 内部状态。
 
@@ -217,9 +217,11 @@ Compose 未声明 `workspaceFolder` 时使用 `/`。服务与容器保持一对�
 
 ### 工作区与持久存储
 
-每个 Codespace 使用独立 PVC 保存工作区、内部 Docker、Git SSH 私钥和 IDE 数据。Token、用户 Secret、Unix socket 与进程状态位于易失目录；当前 Token 和已校验的 SSH 凭据副本通过 Pod 内存卷只读映射给主 Dev Container。Agent 初始克隆使用 `/run/codespace`，容器内 Git 使用 `/var/lib/gitea-codespace`；HTTP credential helper 仅为已验证的 Gitea 地址读取 Token，SSH 命令绑定相应私钥和 `known_hosts`。
+每个 Codespace 使用独立 PVC 保存工作区、内部 Docker、Git SSH 私钥和 IDE 数据。Token、用户 Secret、Unix socket 与进程状态位于易失目录。外层 Git 使用自己的工作凭据；内层凭据由同一次授权生成在 `/run/codespace/export/git`，按目录只读挂载到主 Dev Container 的 `/var/lib/gitea-codespace/git`，包含 `token`、`id`、`id.pub` 和 `known_hosts`。目录挂载使原子替换后的文件能被重新读取，也避免依赖镜像初始化时可能重新挂载的 `/run`。外层与内层文件分别按使用者设置所有权，使 `remoteUser` 保留镜像 UID 时仍可读取凭据，同时不影响外层工作用户；后续凭据刷新保留已确定的所有权。Token 与私钥为 `0600`，Git 目录为 `0700`。
 
-克隆按 Gitea 的 `owner/repository` 生成稳定目录，先校验路径，再在临时目录完成克隆后发布工作区。已有目录须匹配锁定提交，并刷新当前 Git 凭据。该流程保证中断后可重试，同时保护已有工作区。
+Agent 的 clone、fetch 等 Git 操作以及宿主 `initializeCommand` 使用进程级配置，内层 Git 使用其用户配置，各自引用本层可见的凭据路径。HTTP credential helper 限定为已验证的 Gitea 地址，仅在 Git 请求凭据时读取 Token；认证结果的保存和删除操作正常结束，因为 Token 的签发与刷新由平台负责。SSH 命令绑定相应私钥和 `known_hosts`。创建与恢复都在模板 `start` 和用户生命周期命令之前准备内层 Git 访问，用户姓名、邮箱只在创建时初始化。
+
+首次创建时校验 Gitea 的 `owner/repository`，以其中的仓库名称生成 `/var/lib/codespace/workspaces/<repository>`，在临时目录完成克隆后发布工作区。创建重试复用已有目录前校验锁定提交，保证中断后仍使用本次创建输入；正常恢复沿用已有工作区和保存的容器状态，保留用户修改与后续提交。准备时精确清理平台曾写入仓库的外层凭据配置，用户自定义配置继续保留，使共享仓库与运行时凭据路径各自独立。
 
 解析后的绝对 `workspaceFolder` 随访问目标保存，并通过 ready Runtime Metadata 发送给 Gitea，用于 VS Code 和 Zed 的 SSH 打开地址。目录是可以从 Dev Container 重建的运行事实，因此保留在 Kubernetes 状态中；Manager 接管和 Endpoint 更新继续使用相同值，SSH 编辑器入口与 Web IDE 开关分别处理。
 
@@ -230,8 +232,10 @@ Kata 原始块卷在挂载前通过 mTLS 核对 CR、Pod、PVC 和操作许可�
 #### 实现验收点
 
 - 正常停止、恢复和 Pod 替换保留工作区、Docker 及 IDE 数据，短期凭据随当前授权更新。
-- 合法仓库名称生成稳定路径；克隆中断可重试，已有工作区只在锁定提交匹配时复用。
-- Agent 与容器内 Git 各自通过可见的只读凭据路径完成授权，HTTP Token 范围和 SSH 主机校验保持有效。
+- 首次创建以仓库名称生成稳定路径；克隆中断可重试，创建重试仅在锁定提交匹配时复用已有目录；正常恢复保留用户修改与后续提交。
+- Agent 使用自身工作凭据，容器内 Git 使用只读挂载的凭据目录，HTTP Token 范围和 SSH 主机校验保持有效。
+- 外层克隆、后续获取和宿主初始化命令使用进程级 Git 配置；内层目录挂载可读取原子替换后的凭据，实际远程用户与外层用户 UID 不同也可访问。
+- 创建与恢复在模板 `start` 前完成 Git 权限及配置准备；恢复保留用户身份设置，helper 保存和删除操作不读取 Token。
 - ready Metadata 包含解析后的工作目录，Endpoint 更新及 Manager 接管保持该值，Web IDE 关闭时仍能通过 SSH 编辑器打开项目。
 - 无效恢复状态保留数据并报告明确错误；块卷格式化先取得持久化许可，已有 ext4 可恢复，未知文件系统保留数据等待处理。
 
