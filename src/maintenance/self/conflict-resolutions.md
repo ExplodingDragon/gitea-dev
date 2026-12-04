@@ -1,60 +1,69 @@
 # 合并结果与数据库差异审计
 
-## 本轮固定基准
+## 固定来源与独立业务比较
 
-2026-11-19 从 `self@8d65b612a28b71a2fef99c5534a19ec2344bd783` 合并 Codespace PR `09670abbdecdd30f42a13e1e20b1dd2a625cc527`。Pages 保持 `5000d55fb2`，PR 已包含的官方主线保持 `23836eb610`。本轮没有额外更新主线。
+本轮从 self `098facfe362119127e54aed8faddd0c3caa40914`，先合并 Codespace `6f12ea39b91d8ddb7a4d1f87d53968d8942b9c6d`，再合并 Pages `073411683e3e7f7cfab7b2dd9cf33b73a9ef925f`。两者共同包含主线 `03eb1f82213f95ee67f1e8c760addc12fb96598e`。
 
-先由 Git 生成正常合并树，再把 self 数据库增量与它比较。这样“只有数据库差异”有精确的可复现基准：它是已有 self（包含 Pages）与本轮 Codespace 的正常业务组合，不是单独 Codespace PR 的树。
+同时独立对两个 PR 头执行以下命令，避免仅以 self 自己的结果证明自己正确：
 
 ```bash
 git merge-tree --write-tree \
-  8d65b612a28b71a2fef99c5534a19ec2344bd783 \
-  09670abbdecdd30f42a13e1e20b1dd2a625cc527
+  6f12ea39b91d8ddb7a4d1f87d53968d8942b9c6d \
+  073411683e3e7f7cfab7b2dd9cf33b73a9ef925f
 ```
 
-本轮返回树 `b1f1d5f8656885ec7445e857dff1a43e74972326`，无文本冲突。
+返回原始树 `82154005d99e9864f1c2005d5f86ed743253bd42`，存在冲突，退出码 1 是预期结果。迁移目录由 self 独立安排；其余四个冲突按下节组合。业务冲突解决后的临时比较树为 `f5309f6c676cefe900fb02cd4fb0d6628b2a1c3f`，其中迁移目录仍是原始冲突内容，仅用于排除迁移目录后的业务比较。它与持久保存的 Pages 合并提交 `96cd5ae87f5f9a7258fecf00991d43de86f4b775` 的非迁移文件完全一致。后续审计可以直接使用该合并提交，不依赖本机临时对象。
 
 **实现验收点**
 
-- 双父合并 `e152d93af21700a53df53c05924c0a607afff450` 的两个父提交与上述输入一致。
-- 正常合并树可以从固定输入重新生成。
-- PR 的业务实现、配置、生成文件及业务测试均采用该树内容。
+- 固定两个 PR 输入可重建原始合并树，业务冲突按下节得到相同文件。
+- self 两个合并的第二父分别是对应 PR 头。
+- 持久业务基准与独立组合结果在整个非迁移范围逐文件一致。
 
-## 自动合并中需要识别的数据库变化
+## 正常业务冲突的组合依据
 
-Git 将 PR 新完整 `v370.go` 的修改自动跟随重命名应用到 self 的历史 `pr-38337-v365-patch1.go`。文本合并虽成功，但若直接接受，已部署 self 不会重新执行迁移 365，新结构变化就会遗漏。
+| 文件 | 正常组合结果 | 原因 |
+| --- | --- | --- |
+| `routers/api/v1/api.go` | 保留 Pages 路由；compare 路由继续带 Codespace 令牌检查 | 两个功能共用仓库路由，均需保留 |
+| `services/org/org.go` | 保留 Codespace 删除前置检查；可见性函数使用 Pages 时间参数 | 两者分别维护组织删除与发布状态 |
+| `services/repository/delete.go` | 外层仓库工作锁，内部 Pages 状态锁；事务中解绑 Codespace 并标记 Pages 删除 | 保留双方锁顺序、事务和资源收尾 |
+| `tests/integration/api_admin_test.go` | 请求 limit=50，数量断言均为 33 | 官方 29 项、Codespace 1 项、Pages 3 项 |
 
-因此合并提交保留 patch1 的已发布内容，并移除新导入、只针对 PR 新完整结构的 `v370_test.go`。self 通过后续 patch4 和完整升级测试验证最终结构，历史 patch1—patch3 的含义保持稳定。官方 `v365`—`v369` 及测试完全不变。
+实际 self 合并还在归档缓存删除和 Pages 既有改动之间产生冲突：`cmd/dump.go`、`cmd/migrate_storage.go`、`services/doctor/storage.go` 保留 Pages 并接受上游移除归档缓存；仓库设置测试同时保留 Pages 和官方合并队列测试。这四个文件采用最新 Pages PR 已完成的上游组合内容。
 
 **实现验收点**
 
-- 合并提交相对更新前 self 的 `modelmigration/` 没有变化。
-- patch4 单独追加为 374，数据库普通提交只修改迁移目录。
-- patch4 测试覆盖 PR 新结构和 self 真实升级，官方文件仍与固定主线逐字相同。
+- 只组合两个 PR 的正常行为，没有新增 self 业务处理。
+- 生成文件、依赖、业务测试和配置同样纳入完整非迁移比较。
+- 合并后的 Cron 数量与实际注册相符。
 
-## 最终差异检查
+## 迁移文件身份处理
+
+第一次合并的重命名追踪将官方 `v370.go` 误关联到历史 Codespace patch1。保留 patch1 原内容，并把官方 `v370.go` 恢复到原位置。当前 `v370_test.go` 属于官方并发字段迁移，保留其原内容；上一轮同名文件曾属于 PR，不能沿用上一轮删除结论。
+
+两个 PR 当前完整 `v377.go` 及 Codespace 配套测试由既有 PR 补丁和 self 升级测试承接。五项 PR 补丁及其测试逐字保持上一版 self 内容；七项新官方迁移的实现、测试和夹具逐字保持上游内容。两次合并保留原有 self 注册列表，后续普通提交只追加 375—381 及对应升级测试。
+
+**实现验收点**
+
+- 官方 `v365`—`v376` 实现和测试与固定主线一致。
+- 已发布 `pr-*` 文件与更新前 self 一致。
+- 新数据库普通提交只修改 `modelmigration/`。
+
+## 最终可复现检查
 
 ```bash
 git diff --exit-code \
-  b1f1d5f8656885ec7445e857dff1a43e74972326 098facfe362119127e54aed8faddd0c3caa40914 \
+  96cd5ae87f5f9a7258fecf00991d43de86f4b775 0fa60fbb0f29b94981df4863342130e2eed20497 \
   -- . ':!modelmigration'
-git diff --name-status \
-  b1f1d5f8656885ec7445e857dff1a43e74972326 098facfe362119127e54aed8faddd0c3caa40914
-git diff --exit-code 8d65b612a28b71a2fef99c5534a19ec2344bd783 \
-  098facfe362119127e54aed8faddd0c3caa40914 -- modelmigration/v29/pr-38337-v365-patch1.go \
-  modelmigration/v29/pr-38337-v365-patch2.go \
-  modelmigration/v29/pr-38337-v365-patch3.go \
-  modelmigration/v29/pr-38337-v365-patch3_test.go \
-  modelmigration/v29/pr-40071-v365-patch1.go
-git diff --exit-code 23836eb610b6673dc4ef7001d432e48dd3af1537 \
-  098facfe362119127e54aed8faddd0c3caa40914 -- 'modelmigration/v29/v36*.go'
+git diff --name-status 96cd5ae87f5f9a7258fecf00991d43de86f4b775 0fa60fbb0f29b94981df4863342130e2eed20497
+git diff --exit-code 098facfe362119127e54aed8faddd0c3caa40914 0fa60fbb0f29b94981df4863342130e2eed20497 \
+  -- 'modelmigration/v29/pr-*'
+git diff --exit-code 03eb1f82213f95ee67f1e8c760addc12fb96598e 0fa60fbb0f29b94981df4863342130e2eed20497 \
+  -- 'modelmigration/v29/v3*.go' modelmigration/fixtures modelmigration/migrationtest
 ```
-
-首项比较覆盖整个非迁移目录，没有额外排除业务文件。完整差异只包括保留历史 patch1、替换 PR 完整迁移测试、增加 patch4、注册版本和 self 升级测试。外层文档维护不属于内层 Gitea 业务差异。
 
 **实现验收点**
 
-- 非迁移比较输出为空、退出码为 0。
-- 完整文件清单全部位于 `modelmigration/`。
-- 已发布 PR 文件和官方文件比较输出均为空。
-- 旧轮次人工合并记录仍可在 Git 文档历史中追溯，当前说明只描述本轮实际变化。
+- 三项一致性比较均输出为空、退出码 0。
+- 普通提交的完整差异仅为迁移注册、迁移边界测试和真实 self 升级测试三个文件。
+- 外层维护文档与子模块指针单独提交，不属于内层业务差异。

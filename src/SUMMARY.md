@@ -41,12 +41,12 @@
 # Gitea self 分支维护
 
 - [维护总览](maintenance/self/README.md)
-- [数据库版本与升级范围](maintenance/self/database-versioning.md)
+- [数据库升级范围与兼容性矩阵](maintenance/self/database-versioning.md)
 - [迁移映射](maintenance/self/migration-map.md)
 - [官方迁移接入记录](maintenance/self/upstream-migrations.md)
 - [Git 历史结构](maintenance/self/git-history.md)
 - [上游同步流程](maintenance/self/upstream-sync.md)
-- [冲突解决记录](maintenance/self/conflict-resolutions.md)
+- [正常业务合并与差异审计](maintenance/self/conflict-resolutions.md)
 - [验证记录](maintenance/self/verification.md)
 - [Codespace PR #38337 来源迁移 365 patch1](maintenance/self/patches/pr-38337-v365-patch1.md)
 - [Codespace PR #38337 来源迁移 365 patch2](maintenance/self/patches/pr-38337-v365-patch2.md)
