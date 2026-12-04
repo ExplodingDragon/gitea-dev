@@ -297,7 +297,7 @@
 <p>仓库配置与环境模板使用同一 Dev Container 解析和执行路径，模板可追加标准 Features。Feature 输入、依赖关系及安装提示按规范解析，以内容摘要和最终选项区分安装节点。仓库声明的 Feature 继续由仓库锁文件管理；模板独有的注入由模板快照确定。两者声明同一引用时锁定合并后的有效选项，使管理员扩展和仓库复现各有明确来源。</p>
 <p>镜像元数据、依赖排序后的 Features 和仓库配置分别贡献生命周期命令组。组之间按来源顺序执行，同组对象语法中的命令并行执行；恢复状态保存这一组执行顺序。模板生命周期脚本则在最终镜像定制阶段以 root 执行 <code>build</code> 并恢复容器用户，基础镜像或脚本内容变化会影响对应构建缓存。单容器与 Compose 主服务共用该流程，辅助服务保留仓库镜像行为。模板 <code>start</code>、<code>stop</code> 时序和失败清理见 <a href="lifecycle.html#%E5%81%9C%E6%AD%A2%E6%81%A2%E5%A4%8D%E4%B8%8E%E8%87%AA%E5%8A%A8%E5%81%9C%E6%AD%A2">停止、恢复与自动停止</a>。</p>
 <p><code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 属于首次创建，<code>initializeCommand</code> 与 <code>postStartCommand</code> 在创建和恢复执行。<code>postAttachCommand</code> 用于通过身份、请求和目标检查的有效连接；启用 Web IDE 后，每次创建或恢复启动提供方也计为一次平台连接。Web IDE 和其 <code>postAttachCommand</code> 的失败记录日志，基础访问能力独立决定环境是否 ready。Agent 持久化当前操作的开始及结果，使 Manager 重连只重复上报而不重放同一次命令；执行结果未知时报告错误并进入生命周期清理。</p>
-<p><code>${localEnv:VAR}</code> 和 <code>${env:VAR}</code> 与 <code>initializeCommand</code> 共用 Agent 明确提供的宿主环境：<code>HOME</code>、<code>USER</code>、<code>LOGNAME</code>，以及已设置的 <code>PATH</code>、<code>SHELL</code>、<code>SSL_CERT_FILE</code>、<code>NODE_EXTRA_CA_CERTS</code> 和模板标准代理变量。CA 变量提供平台出站信任，合并方式见<a href="#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>；显式选择环境变量避免把 Pod 中的控制面身份带入仓库命令。<code>${devcontainerId}</code> 从 Codespace 稳定身份生成，重建后保持不变。</p>
+<p><code>${localEnv:VAR}</code> 和 <code>${env:VAR}</code> 与 <code>initializeCommand</code> 共用 Agent 明确提供的宿主环境：<code>HOME</code>、<code>USER</code>、<code>LOGNAME</code>，以及已设置的 <code>PATH</code>、<code>SHELL</code>、<code>SSL_CERT_FILE</code>、<code>NODE_EXTRA_CA_CERTS</code> 和模板标准代理变量。Git 的进程级配置同时提供当前 Gitea 的 HTTP helper、SSH 命令和 CA 路径，使宿主初始化命令中的 Git 操作取得与初始克隆相同的授权；这些配置引用外层凭据文件，Token 正文仍保存在内存卷。CA 合并方式见<a href="#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>；显式选择环境变量避免把 Pod 中的控制面身份带入仓库命令。<code>${devcontainerId}</code> 从 Codespace 稳定身份生成，重建后保持不变。</p>
 <p>Compose 未声明 <code>workspaceFolder</code> 时使用 <code>/</code>。服务与容器保持一对一映射，使 <code>db:5432</code> 指向对应服务，而普通端口和 localhost 指向主容器。映射缺失或目标不唯一时在用户生命周期命令前报错，因为端口转发需要确定目标；该映射属于 Runtime 内部状态。</p>
 <p>生命周期输出使用 <a href="rpc-spec.html#%E6%93%8D%E4%BD%9C%E6%97%A5%E5%BF%97">操作日志协议</a>规定的脱敏及队列预算。需要返回正文的元数据查询分别限制 stdout、stderr 为 1 MiB。取消生命周期操作会关闭 Docker 连接、停止专属 Docker 并结束当前执行循环，由 Manager 确认旧 Pod 停止后推进后续操作；普通访问断连只结束相应会话。</p>
 <h4 id="实现验收点-7"><a class="header" href="#实现验收点-7">实现验收点</a></h4>
@@ -312,16 +312,19 @@
 <li>日志与元数据输出受预算限制；生命周期取消后旧执行环境停止，用户访问断连只关闭自身连接。</li>
 </ul>
 <h3 id="工作区与持久存储"><a class="header" href="#工作区与持久存储">工作区与持久存储</a></h3>
-<p>每个 Codespace 使用独立 PVC 保存工作区、内部 Docker、Git SSH 私钥和 IDE 数据。Token、用户 Secret、Unix socket 与进程状态位于易失目录；当前 Token 和已校验的 SSH 凭据副本通过 Pod 内存卷只读映射给主 Dev Container。Agent 初始克隆使用 <code>/run/codespace</code>，容器内 Git 使用 <code>/var/lib/gitea-codespace</code>；HTTP credential helper 仅为已验证的 Gitea 地址读取 Token，SSH 命令绑定相应私钥和 <code>known_hosts</code>。</p>
-<p>克隆按 Gitea 的 <code>owner/repository</code> 生成稳定目录，先校验路径，再在临时目录完成克隆后发布工作区。已有目录须匹配锁定提交，并刷新当前 Git 凭据。该流程保证中断后可重试，同时保护已有工作区。</p>
+<p>每个 Codespace 使用独立 PVC 保存工作区、内部 Docker、Git SSH 私钥和 IDE 数据。Token、用户 Secret、Unix socket 与进程状态位于易失目录。外层 Git 使用自己的工作凭据；内层凭据由同一次授权生成在 <code>/run/codespace/export/git</code>，按目录只读挂载到主 Dev Container 的 <code>/var/lib/gitea-codespace/git</code>，包含 <code>token</code>、<code>id</code>、<code>id.pub</code> 和 <code>known_hosts</code>。目录挂载使原子替换后的文件能被重新读取，也避免依赖镜像初始化时可能重新挂载的 <code>/run</code>。外层与内层文件分别按使用者设置所有权，使 <code>remoteUser</code> 保留镜像 UID 时仍可读取凭据，同时不影响外层工作用户；后续凭据刷新保留已确定的所有权。Token 与私钥为 <code>0600</code>，Git 目录为 <code>0700</code>。</p>
+<p>Agent 的 clone、fetch 等 Git 操作以及宿主 <code>initializeCommand</code> 使用进程级配置，内层 Git 使用其用户配置，各自引用本层可见的凭据路径。HTTP credential helper 限定为已验证的 Gitea 地址，仅在 Git 请求凭据时读取 Token；认证结果的保存和删除操作正常结束，因为 Token 的签发与刷新由平台负责。SSH 命令绑定相应私钥和 <code>known_hosts</code>。创建与恢复都在模板 <code>start</code> 和用户生命周期命令之前准备内层 Git 访问，用户姓名、邮箱只在创建时初始化。</p>
+<p>首次创建时校验 Gitea 的 <code>owner/repository</code>，以其中的仓库名称生成 <code>/var/lib/codespace/workspaces/&lt;repository&gt;</code>，在临时目录完成克隆后发布工作区。创建重试复用已有目录前校验锁定提交，保证中断后仍使用本次创建输入；正常恢复沿用已有工作区和保存的容器状态，保留用户修改与后续提交。准备时精确清理平台曾写入仓库的外层凭据配置，用户自定义配置继续保留，使共享仓库与运行时凭据路径各自独立。</p>
 <p>解析后的绝对 <code>workspaceFolder</code> 随访问目标保存，并通过 ready Runtime Metadata 发送给 Gitea，用于 VS Code 和 Zed 的 SSH 打开地址。目录是可以从 Dev Container 重建的运行事实，因此保留在 Kubernetes 状态中；Manager 接管和 Endpoint 更新继续使用相同值，SSH 编辑器入口与 Web IDE 开关分别处理。</p>
 <p>恢复状态读取时校验身份、路径、容器及 Compose 映射。状态无效时明确报错并保留持久数据；需要重建状态的版本应在升级说明中提供备份和重建步骤。删除 Codespace 会回收整个 PVC，这与修复容器状态是不同操作。</p>
 <p>Kata 原始块卷在挂载前通过 mTLS 核对 CR、Pod、PVC 和操作许可。首次格式化许可先以 <code>started</code> 写入 CR Status，再交给 Agent；文件系统检查和挂载成功后记录 <code>ready</code>。已有 ext4 经检查后直接挂载，格式化已开始但文件系统无法识别时保留数据并报错。这使进程崩溃或响应丢失后仍能区分首次初始化与已有数据。</p>
 <h4 id="实现验收点-8"><a class="header" href="#实现验收点-8">实现验收点</a></h4>
 <ul>
 <li>正常停止、恢复和 Pod 替换保留工作区、Docker 及 IDE 数据，短期凭据随当前授权更新。</li>
-<li>合法仓库名称生成稳定路径；克隆中断可重试，已有工作区只在锁定提交匹配时复用。</li>
-<li>Agent 与容器内 Git 各自通过可见的只读凭据路径完成授权，HTTP Token 范围和 SSH 主机校验保持有效。</li>
+<li>首次创建以仓库名称生成稳定路径；克隆中断可重试，创建重试仅在锁定提交匹配时复用已有目录；正常恢复保留用户修改与后续提交。</li>
+<li>Agent 使用自身工作凭据，容器内 Git 使用只读挂载的凭据目录，HTTP Token 范围和 SSH 主机校验保持有效。</li>
+<li>外层克隆、后续获取和宿主初始化命令使用进程级 Git 配置；内层目录挂载可读取原子替换后的凭据，实际远程用户与外层用户 UID 不同也可访问。</li>
+<li>创建与恢复在模板 <code>start</code> 前完成 Git 权限及配置准备；恢复保留用户身份设置，helper 保存和删除操作不读取 Token。</li>
 <li>ready Metadata 包含解析后的工作目录，Endpoint 更新及 Manager 接管保持该值，Web IDE 关闭时仍能通过 SSH 编辑器打开项目。</li>
 <li>无效恢复状态保留数据并报告明确错误；块卷格式化先取得持久化许可，已有 ext4 可恢复，未知文件系统保留数据等待处理。</li>
 </ul>
