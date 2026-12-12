@@ -156,18 +156,18 @@
                 <div id="content" class="content">
                     <main>
                         <h1 id="gitea-pages-总体设计"><a class="header" href="#gitea-pages-总体设计">Gitea Pages 总体设计</a></h1>
-<p>Gitea Pages 由 Gitea 管理面和独立 Pages 实例组成。Gitea 保存站点当前事实、接收或生成网站成品，并把事实提供给所有登记实例；每个 Pages 实例在自己的机器上主动同步、展开并提供静态网站。访客请求只访问已经部署的本地内容，因此 Gitea 暂时不可用不会影响已经生效的网站。</p>
+<p>Gitea 负责仓库设置、版本和域名管理。每个 Pages 进程主动同步所有启用的站点，在本机部署并提供静态文件。访客请求直接读取本机内容，因此 Gitea 暂时不可用时，已经部署的网站仍可访问。</p>
 <p>Pages 网站使用公开访问方式。源码仓库可以是私有仓库，但启用 Pages 后网站仍然公开；公开仓库转为私有仓库时，Gitea 会关闭已经启用的站点，仓库管理员可以再次确认并启用公开网站。</p>
 <h2 id="文档入口"><a class="header" href="#文档入口">文档入口</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>文档</th><th>负责内容</th></tr></thead><tbody>
-<tr><td><a href="implementation.html">实施准备与工程入口</a></td><td>两个仓库的位置、启动方式、工程依赖和验证入口。开发工作从这里开始。</td></tr>
+<tr><td><a href="implementation.html">工程入口与验证</a></td><td>两个仓库的位置、启动方式、工程依赖和验证入口。开发工作从这里开始。</td></tr>
 <tr><td><a href="github-pages-research.html">GitHub Pages 调研</a></td><td>参考能力及其在 Gitea Pages 中的对应设计。</td></tr>
 <tr><td><a href="communication.html">通信、同步与状态展示</a></td><td>实例鉴权、当前状态查询、TAR.GZ 下载、结果上报和管理页面状态。</td></tr>
 <tr><td><a href="publishing.html">发布、TAR.GZ 存储与访问</a></td><td>两种自动发布方式、三种版本产生方式、Gitea 存储、归档检查和主动部署。</td></tr>
 <tr><td><a href="access-and-domains.html">公开访问、自定义域名与 HTTP/HTTPS</a></td><td>GitHub 风格地址、路由、自定义域名、TXT 所有权和内容开放条件。</td></tr>
 <tr><td><a href="certificates.html">证书管理与部署</a></td><td>Pages 侧证书来源、ACME、HTTP-01、DNS-01 和证书失败处理。</td></tr>
 <tr><td><a href="lifecycle.html">实例与站点生命周期</a></td><td>实例登记、站点启停、改名转移、域名释放和故障恢复。</td></tr>
-<tr><td><a href="data-and-validation.html">数据、Pages 本地架构与验证</a></td><td>五张 Gitea 表、内嵌 etcd、内置发布服务、YAML 配置、HTTPS 责任模式和限额。</td></tr>
+<tr><td><a href="data-and-validation.html">数据、Pages 本地架构与验证</a></td><td>五张 Gitea 表、内嵌 etcd、内置发布服务、YAML 配置、HTTPS 配置和限额。</td></tr>
 </tbody></table>
 </div>
 <h3 id="实现验收点"><a class="header" href="#实现验收点">实现验收点</a></h3>
@@ -181,24 +181,15 @@
 https://&lt;owner&gt;.&lt;pages-instance&gt;/       # &lt;owner&gt;/.pages
 </code></pre>
 <p>外部地址使用当前所有者和仓库名称，内部目录、结果和清理使用 <code>repo_id</code>。改名、所有者改名和转移会更新外部路由，但不会复制网站内容或改变站点身份。</p>
-<p>仓库设置提供两种自动发布方式：<code>artifact</code> 接受同仓库 Actions 成品，<code>branch</code> 定期把指定分支目录打包。网页/API 上传是随时可用的显式版本操作，不会改变自动发布方式。分支、Actions 和上传产生的内容最终都形成一个网站根目录 TAR.GZ。Gitea 按摘要保存可恢复的内容版本并为站点选择一个当前版本；相同内容复用已有版本。Pages 实例只同步当前摘要，因此内容历史不会增加实例协议和本机部署状态。Gitea 先确认版本已保存，再由每个 Pages 实例主动下载、检查、展开和发布；版本已准备、内容已安装和地址已可访问是三个独立状态。</p>
-<p>全局管理员登记 Pages 实例。所有实例都处理所有启用站点，实例之间不组成集群，也不由 Gitea 选择某台机器承载某个站点。实例使用单机内嵌 etcd 保存本机状态，网站文件、证书和服务配置保存在本机数据目录。Gitea 使用现有存储抽象保存 TAR.GZ，Pages 通过带实例凭据的 Gitea 内部接口下载，不需要访问 Gitea 存储后端。</p>
-<p>自定义域名先由 Gitea 定期检查业务 TXT 所有权，Pages 也在本机持续检查。全局管理员通过 Gitea <code>[pages]</code> 配置统一设置两端是否要求这项条件；两端各自配置递归 DNS 和刷新周期，默认每 15 分钟检查一次。域名成功验证后，后续解析失败在最近成功后的 24 小时内保留当前入口，避免一次 DNS 故障立即中断网站；从未成功的域名不能启用。这不改变证书颁发机构的域名控制验证。Pages 自管 HTTPS 时，用户自定义域名使用 HTTP-01，默认域名使用 DNS-01，证书和私钥由该实例保存；前置代理模式的 TLS 由代理负责。</p>
-<p>Gitea 使用计划任务检查分支来源、业务 TXT 和仓库版本保留。分支与 TXT 检查最短周期为 1 分钟；版本清理默认每天执行并在 Gitea 启动后执行一次。Pages 作为独立服务运行，部署、归档展开、TXT 和证书维护在实例本地异步完成；访客请求只读取已经部署的本地内容。服务提供 HTTP、前置代理源站和 Pages 自管 HTTPS 三种责任模式。网站成品只要求包含普通文件，不以 <code>index.html</code> 作为发布条件。</p>
-<p>仓库 API 提供分页版本列表、单个版本查询和版本切换。两个单仓库详情接口在 Pages 已启用且调用者可以读取代码或管理仓库时返回 <code>pages_current_version</code>，让 API 使用者无需额外请求就能识别 Gitea 当前选择的内容。这个字段表达当前版本选择；各 Pages 实例是否已经发布仍由部署结果判断，因为实例部署在版本提交后异步完成。仓库列表沿用通用仓库响应，不额外查询 Pages 状态，使批量读取的查询量保持稳定。</p>
+<p>仓库可以选择接收同仓库的 Actions 成品，或定期打包指定分支的目录。网页和 API 上传在两种模式下都可用。三种来源统一生成 TAR.GZ，Gitea 按摘要复用版本。单仓库详情中的 <code>pages_current_version</code> 表示仓库选择的版本；<a href="communication.html#%E4%BB%93%E5%BA%93%E4%B8%8E%E5%85%A8%E5%B1%80%E7%AE%A1%E7%90%86%E9%A1%B5%E9%9D%A2%E7%8A%B6%E6%80%81">部署详情</a>才表示各地址是否已经发布。</p>
+<p>全局管理员为每个进程分别创建实例。多个实例可以共用一个公开根地址，例如由前置代理统一提供 HTTPS。每个进程使用自己的令牌和数据目录，通过 Gitea 下载当前成品，独立保存网站文件和本机状态。仓库按访问地址汇总结果，每个实例的进度和错误仍可单独查看。</p>
+<p><a href="access-and-domains.html">自定义域名</a>默认由 Gitea 和 Pages 分别检查 TXT 所有权。使用 HTTP、由前置代理提供 HTTPS，或由 Pages <a href="certificates.html">管理证书</a>，取决于实例的部署配置。业务 TXT 和证书签发分别验证站点归属和证书申请人的域名控制权。</p>
 <h3 id="实现验收点-1"><a class="header" href="#实现验收点-1">实现验收点</a></h3>
 <ul>
-<li>文档入口能把一个实现问题定位到唯一的职责章节；交叉章节只引用最终行为，不复制同一套字段或流程。</li>
-<li>新仓库的 Pages 站点默认关闭，<code>.pages</code> 和普通仓库的地址、改名转移规则符合本章定义。</li>
-<li>两种自动发布方式与显式上传都能产生同一种 TAR.GZ，并分别显示成品准备、内容安装和地址发布结果。</li>
-<li>每个仓库可以设置自动保留的最新版本数量；当前版本和标记长期保留的版本不受数量限制，历史版本可以恢复；实例只接收恢复后选定的当前摘要。</li>
-<li>分页列表和单个版本接口返回同一版本结构；有 Code 读取权限或仓库管理权限的单仓库详情在 Pages 启用时返回当前版本，仓库列表不附加该字段。</li>
-<li>切换接口幂等地选择当前版本；返回成功表示 Gitea 当前指针已更新，实例部署结果继续独立查询。</li>
-<li>每个登记实例都主动部署全部启用站点；访客请求只访问本机已部署内容。</li>
-<li>Gitea 存储后端、Pages 本地状态、证书材料和路由配置按职责分离，Pages 不读取 Gitea 后端凭据。</li>
-<li>自定义域名业务 TXT、ACME 证书和实例入口结果分别可见，业务 TXT 关闭不会跳过 CA 自身的域名控制验证。</li>
-<li>Gitea 和 Pages 使用各自配置的递归 DNS 与刷新周期；已经成功的域名在校验失败后的 24 小时宽限期内保持入口，从未成功的域名不能发布。</li>
-<li>内置 HTTP 服务主动部署当前成品；没有 <code>index.html</code> 的成品仍能发布并访问实际文件。</li>
+<li>新仓库默认关闭 Pages。<code>.pages</code> 提供主页，其他仓库提供项目站点；改名和转移保持仓库 ID。</li>
+<li>分支目录、Actions 和上传都可以产生可恢复的版本。切换当前版本后，各实例独立部署该版本。</li>
+<li>默认地址和自定义地址分别显示状态；多个进程共用一个地址时，可以定位到失败的实例。</li>
+<li>访客请求只访问本机内容，Gitea 暂时不可用时已部署的网页仍可访问。</li>
 </ul>
 
                     </main>

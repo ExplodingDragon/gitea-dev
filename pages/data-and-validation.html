@@ -156,7 +156,7 @@
                 <div id="content" class="content">
                     <main>
                         <h1 id="数据pages-本地架构与验证"><a class="header" href="#数据pages-本地架构与验证">数据、Pages 本地架构与验证</a></h1>
-<p>本章定义 Gitea 需要持久化的当前事实，以及 Pages 单机实例保存和恢复本地状态的方式。发布流程和归档安全规则见<a href="publishing.html">发布章节</a>，通信字段和状态语义见<a href="communication.html">通信章节</a>；本章只保存实现这些行为所需的数据。</p>
+<p>本章定义 Gitea 需要持久化的当前状态，以及 Pages 单机实例保存和恢复本地状态的方式。发布流程和归档安全规则见<a href="publishing.html">发布章节</a>，通信字段和状态语义见<a href="communication.html">通信章节</a>；本章只保存实现这些行为所需的数据。</p>
 <h2 id="数据边界"><a class="header" href="#数据边界">数据边界</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>位置</th><th>保存内容</th><th>原因</th></tr></thead><tbody>
 <tr><td>Gitea SQL</td><td>站点、内容版本、Pages 实例、自定义域名和实例最后结果五张表。</td><td>管理面需要保存当前内容指针、可恢复的内容历史和各实例当前结果。</td></tr>
@@ -167,15 +167,17 @@
 </tbody></table>
 </div>
 <p>Pages 每个实例是一台机器上的一个进程和一个单成员内嵌 etcd。实例之间不组成集群，Gitea 也不把站点调度到单独实例；所有实例处理全部启用站点。访客请求只读本机已切换的内容目录。</p>
+<p>多实例共用公开根地址时，地址规则以<a href="access-and-domains.html#%E9%BB%98%E8%AE%A4%E5%9C%B0%E5%9D%80%E4%B8%8E%E4%B8%BB%E9%A1%B5">默认地址与主页</a>为准。各实例仍使用独立凭据和数据根目录，Gitea 以实例 ID 关联部署结果；新增实例可以独立初始化和确认部署，已经运行的实例保持原有确认。</p>
 <h3 id="实现验收点"><a class="header" href="#实现验收点">实现验收点</a></h3>
 <ul>
 <li>Gitea storage 使用现有存储抽象；Pages 没有存储后端路径或凭据。</li>
 <li>Pages 数据根目录能独立备份、清理和重建，访客请求不访问 Gitea。</li>
 <li>同一实例只有一个进程使用一个数据根目录，实例之间没有共享 etcd 数据。</li>
+<li>共用公开根地址的实例仍分别使用自己的凭据、持久目录和当前部署结果。</li>
 <li>Gitea 失联时已经生效的本机网站继续服务，恢复后可从本地游标继续同步。</li>
 </ul>
 <h2 id="gitea-数据表"><a class="header" href="#gitea-数据表">Gitea 数据表</a></h2>
-<p>Gitea 使用五张 Pages 业务表。站点表保存当前配置和当前版本指针，版本表保存可恢复的内容事实，实例结果表继续只保存每个实例的最后结果。内容历史与部署结果采用不同生命周期：恢复内容需要版本历史，而仓库页面判断当前是否发布只需要最后结果。</p>
+<p>Gitea 使用五张 Pages 业务表。站点表保存当前配置和当前版本指针，版本表保存可恢复的内容信息，实例结果表继续只保存每个实例的最后结果。内容历史与部署结果采用不同生命周期：恢复内容需要版本历史，而仓库页面判断当前是否发布只需要最后结果。</p>
 <h3 id="pages_site"><a class="header" href="#pages_site"><code>pages_site</code></a></h3>
 <p>每行对应一个曾配置过 Pages 的仓库，<code>repo_id</code> 是站点身份。</p>
 <div class="table-wrapper"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody>
@@ -185,7 +187,7 @@
 <tr><td><code>source_commit_id</code>、<code>source_next_check_unix</code>、<code>source_error_code</code></td><td>分支来源的已处理提交、下次检查时间和最近错误。</td></tr>
 <tr><td><code>current_version_id</code></td><td>当前内容版本 ID；<code>0</code> 表示当前没有选择可部署内容。</td></tr>
 <tr><td><code>version_retention_count</code></td><td>后台任务自动保留的最新版本数量，默认 10，范围 1 到 100。</td></tr>
-<tr><td><code>pages_updated_unix_nano</code></td><td>站点当前事实更新时间和同步分页依据；切换当前版本会推进此时间。</td></tr>
+<tr><td><code>pages_updated_unix_nano</code></td><td>站点当前状态更新时间和同步分页依据；切换当前版本会推进此时间。</td></tr>
 </tbody></table>
 </div>
 <p>站点只保存当前版本指针和仓库级保留数量，因为摘要、来源与版本管理信息都能由版本记录取得。修改保留数量不会推进 <code>pages_updated_unix_nano</code>，原因是 Pages 实例只部署当前版本，历史保留策略不改变实例目标。删除仓库时把指针清零并保留 <code>repo_id</code>、删除标记和更新时间，使实例可以撤销旧路由，也使同名新仓库不会继承旧内容。</p>
@@ -207,12 +209,12 @@
 <p>每行对应一个全局管理员登记的 Pages 实例。</p>
 <div class="table-wrapper"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody>
 <tr><td><code>id</code></td><td>实例 ID。</td></tr>
-<tr><td><code>root_url</code>、<code>root_updated_unix_nano</code></td><td>实例注册的根地址及其 Gitea 更新时间。</td></tr>
+<tr><td><code>root_url</code>、<code>root_updated_unix_nano</code></td><td>实例注册的公开根地址及其 Gitea 更新时间；多个实例可以登记同一根地址。</td></tr>
 <tr><td><code>last_communication_unix</code></td><td>当前凭据最近一次通过认证访问 Gitea 的时间；<code>0</code> 表示尚未通信。</td></tr>
 <tr><td><code>token_hash</code></td><td>实例通信凭据的 SHA-256，Gitea 不保存明文。</td></tr>
 </tbody></table>
 </div>
-<p>证书、DNS、数据目录和 HTTPS 责任模式属于 Pages 本机配置，不进入 Gitea 表。</p>
+<p>证书、DNS、数据目录和 HTTPS 模式属于 Pages 本机配置，不进入 Gitea 表。</p>
 <h3 id="pages_domain"><a class="header" href="#pages_domain"><code>pages_domain</code></a></h3>
 <p>每行对应一个自定义域名绑定。<code>host</code> 规范化后全局唯一；业务 TXT 结果由 Gitea 维护，Pages 进行本机复查。</p>
 <div class="table-wrapper"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody>
@@ -249,13 +251,14 @@
 <li>版本注释和长期保留标记可以修改，同一摘要复用时不会覆盖已有值；这些修改和保留数量变化不推进站点时间。</li>
 <li>任意版本都可以删除；删除当前版本同时关闭 Pages、清空当前指针并推进站点时间，删除事务提交后只清理已经没有版本引用的对象。</li>
 <li>删除仓库保留精简站点记录，清除该仓库全部版本引用，同名新仓库使用新 <code>repo_id</code>。</li>
-<li>自定义域名表只保存业务 TXT 管理事实，ACME 材料保存在 Pages 实例。</li>
+<li>自定义域名表只保存业务 TXT 管理信息，ACME 材料保存在 Pages 实例。</li>
 <li>实例最近通信时间由通过认证的内部接口请求更新，一分钟内连续请求合并写入；重置凭据后恢复为尚未通信。</li>
-<li>实例结果按站点和实例保存一份，站点时间、根地址时间和适用的业务 TXT 要求共同确认该结果属于当前事实。</li>
+<li>实例结果按站点和实例保存一份，站点时间、根地址时间和适用的业务 TXT 要求共同确认该结果属于当前状态。</li>
 </ul>
 <h2 id="gitea-时间与查询"><a class="header" href="#gitea-时间与查询">Gitea 时间与查询</a></h2>
 <p>Gitea 为站点和实例根地址生成更新时间。归档限额和业务 TXT 要求来自启动时加载的 <code>app.ini</code>，每个站点查询响应都直接返回当前值；这些配置独立于站点分页游标。Pages 使用 Gitea 返回的站点时间和根地址时间作为查询依据，不用本机时钟计算同步范围。</p>
-<p>首次同步按 <code>(pages_updated_unix_nano, repo_id)</code> 递增分页，并固定本轮 <code>until</code>。Pages 在内存中收集结果，并确认全部分页和补查返回相同的归档限额与业务 TXT 要求；全部成功后才一次持久化并替换本机活动快照。持久化前写入恢复标记，站点和元数据完整写入后清除；进程在这段时间退出时，下次启动忽略未完成快照并重新全部查询。正常运行使用 <code>since &lt; time &lt;= until</code> 的增量查询，第一页确认配置，后续分页必须保持一致，分页失败时保留上一轮查询依据。查询依据大于 Gitea 当前范围时返回 <code>pages_cursor_ahead</code>，运维按<a href="lifecycle.html#%E5%A4%B1%E8%81%94%E9%87%8D%E5%BB%BA%E4%B8%8E%E6%B0%B8%E4%B9%85%E6%95%85%E9%9A%9C">生命周期</a>清理本机状态后重新全部同步。</p>
+<p>站点更新时间可能相同，因此<a href="communication.html#%E5%BD%93%E5%89%8D%E7%8A%B6%E6%80%81%E5%90%8C%E6%AD%A5">同步接口</a>把仓库 ID 作为第二排序字段。全量查询得到的记录在内存中按仓库 ID 合并，补查结果可以直接覆盖同一仓库的旧值。写入 etcd 前设置恢复标记，站点和元数据都保存完成后再清除。进程意外退出时，保留的标记使实例能够识别未完成的写入。</p>
+<p>当本机游标大于 Gitea 当前范围时，接口返回 <code>pages_cursor_ahead</code>。数据库从较早备份恢复后，按<a href="lifecycle.html#%E5%A4%B1%E8%81%94%E9%87%8D%E5%BB%BA%E4%B8%8E%E6%B0%B8%E4%B9%85%E6%95%85%E9%9A%9C">重建步骤</a>清理本机状态并重新全量同步。</p>
 <h3 id="实现验收点-2"><a class="header" href="#实现验收点-2">实现验收点</a></h3>
 <ul>
 <li>首次和增量查询都按站点时间、仓库 ID 稳定分页；每轮分页使用一致的归档限额和业务 TXT 要求。</li>
@@ -266,10 +269,10 @@
 </ul>
 <h2 id="pages-本地状态与主动部署"><a class="header" href="#pages-本地状态与主动部署">Pages 本地状态与主动部署</a></h2>
 <p>Pages 的 <code>internal/storage.Store</code> 使用 <code>go.etcd.io/etcd/server/v3/embed</code> 启动独立单成员 etcd，并统一管理网站内容、工作目录和数据根目录锁。客户端、Peer 和指标服务只在进程内使用，不绑定外部端口。YAML 中的 <code>pages.data_root</code> 指定唯一数据根目录，进程锁保证同一目录只有一个 Pages 进程。统一生命周期使状态恢复、临时目录清理和目录锁按确定顺序完成。</p>
-<p>etcd 保存 Gitea 查询游标、最近确认的归档限额和业务 TXT 要求、当前站点事实、实际安装摘要、地址开放状态、证书与 ACME 当前材料、有限重试信息、全量同步恢复标记以及每个站点一份待确认结果。错误码属于部署结果，TXT 本地状态只保存最近检查和最近成功时间，当前有效性在读取时按固定宽限期推导。前缀读取使用固定大小分页，完整前缀清理使用 etcd 范围删除，使站点数量增加时单次响应仍保持有界。</p>
+<p>etcd 保存 Gitea 查询游标、最近确认的归档限额和业务 TXT 要求、当前站点状态、实际安装摘要、地址开放状态、证书与 ACME 当前材料、有限重试信息、全量同步恢复标记以及每个站点一份待确认结果。错误码属于部署结果，TXT 本地状态只保存最近检查和最近成功时间，当前有效性在读取时按固定宽限期推导。前缀读取使用固定大小分页，完整前缀清理使用 etcd 范围删除，使站点数量增加时单次响应仍保持有界。</p>
 <p>网站内容位于 <code>sites/</code>，临时下载和展开位于 <code>work/</code>。进程取得数据根目录锁后重建 <code>work/</code>，清理异常退出遗留的半成品；已经确认的不可变内容位于独立站点目录，不受启动清理影响。</p>
-<p>收到当前站点后先保存事实，再把仓库 ID 交给有界部署队列。队列以排队、执行和待重跑三种内部状态合并同一仓库的通知。工作线程开始处理时重新读取最新事实，因此排队期间发生的摘要、名称或域名变化会自然生效；执行期间发生一次或多次更新，只在当前任务结束后增加一次处理。队列满时发送可合并的扫描通知，扫描器按 etcd 固定页读取站点记录并随着空位逐项补充，不复制全部站点或待处理 ID。启动同步完成后执行恢复扫描，运行期间每五分钟使用同一路径检查仍未落实的目标。</p>
-<p>部署主动下载当前 TAR.GZ，完成摘要和归档检查后展开为不可变候选，再交给发布器。发布器确认入口后保存安装摘要并清理旧目录；发布器返回错误时恢复旧入口并删除失败候选。同步、部署、TXT 和证书维护把任务上下文传给运行期间的 etcd 写入，使超时或停止可以结束正在等待的持久化；启动恢复使用启动过程自己的上下文。embedded etcd 无法保存部署结果时，实例仍直接尝试上报当前失败，使仓库页面能看到本地存储故障。</p>
+<p>收到当前站点后先保存事实，再把仓库 ID 交给有界部署队列。队列以排队、执行和待重跑三种内部状态合并同一仓库的通知。工作线程开始处理时重新读取最新状态，因此排队期间发生的摘要、名称或域名变化会自然生效；执行期间发生一次或多次更新，只在当前任务结束后增加一次处理。队列满时发送可合并的扫描通知，扫描器按 etcd 固定页读取站点记录并随着空位逐项补充，不复制全部站点或待处理 ID。启动同步完成后执行恢复扫描，运行期间每五分钟使用同一路径检查仍未落实的目标。</p>
+<p>部署按<a href="publishing.html#targz-%E7%9B%AE%E5%BD%95%E4%B8%8E%E5%AE%89%E5%85%A8%E6%A3%80%E6%9F%A5">归档检查与发布顺序</a>保存安装结果。同步、部署、TXT 和证书任务取消时，等待中的 etcd 写入也随之结束。如果本机无法保存结果，实例仍会直接向 Gitea 上报失败，让仓库管理员可以看到磁盘等本地故障。</p>
 <h3 id="实现验收点-3"><a class="header" href="#实现验收点-3">实现验收点</a></h3>
 <ul>
 <li>每个实例运行一个不开放网络端口的内嵌 etcd，同一数据根目录只能由一个进程使用。</li>
@@ -277,33 +280,34 @@
 <li>etcd 前缀按固定页读取，完整前缀使用范围删除，大量站点不会形成无限响应。</li>
 <li>启动时重建 <code>work/</code>，异常退出遗留的临时内容得到清理，<code>sites/</code> 中已确认内容保持不变。</li>
 <li>初次同步和当前成品变化都会主动部署，访客请求只读取已确认内容。</li>
-<li>队列只保存仓库 ID，执行时读取最新事实；排队通知合并，执行期间的多次更新至多增加一次处理。</li>
+<li>队列只保存仓库 ID，执行时读取最新状态；排队通知合并，执行期间的多次更新至多增加一次处理。</li>
 <li>队列满后扫描协程按固定页读取持久记录并随空位继续安排，扫描等待期间不持有 Store 内存锁。</li>
-<li>发布错误保留旧入口和旧内容；没有旧内容时对应地址保持未发布。</li>
-<li>etcd 写入故障仍会通过现有结果接口报告，恢复扫描继续按最新事实处理。</li>
+<li>下载、展开失败保留旧内容；没有旧内容时对应地址保持未发布。</li>
+<li>etcd 写入故障仍会通过现有结果接口报告，恢复扫描继续按最新状态处理。</li>
 <li>同步、部署、TXT 和证书任务取消后，其运行时 etcd 写入也会停止等待。</li>
 </ul>
 <h2 id="pages-运行进程"><a class="header" href="#pages-运行进程">Pages 运行进程</a></h2>
-<p><code>gitea-pages</code> 作为独立服务运行。<code>internal/pages</code> 统一组装内置 HTTP 服务、同步器、部署器、<code>storage.Store</code>、<code>certificate.Manager</code> 和优雅关闭，使一次配置对应一套明确的监听器、域名和证书责任。同步器负责实例登记和当前事实查询；部署器负责调度、下载、TXT、证书维护、发布和结果上报。分开这两个职责后，同步游标只表示 Gitea 查询进度，部署队列只表示本机尚未落实的当前事实。部署器和内置发布器之间保留包内事务接口：启动时逐条恢复已确认部署，发布时接收仓库 ID、默认地址、可选自定义地址和已经检查的不可变内容，关闭时移除对应入口。</p>
-<p>启动恢复使用迭代访问，避免为大量站点复制完整切片。同一仓库的发布调用串行，不同仓库按部署并发设置并行。入口应用失败时，内置发布器先恢复原有路由再返回错误；部署器只在入口确认后保存安装摘要，在入口移除后清理内容。这一顺序使磁盘内容、本机路由和上报结果保持一致。</p>
-<p><code>server.https.mode</code> 用来说明公开 HTTPS 的责任归属：</p>
+<p>启动时，Pages 逐项恢复已确认的部署，完整建立路由表后再用于访问。同一仓库的部署串行执行，不同仓库按配置并行执行。同步进度与部署结果分开保存，便于独立重试下载、证书与入口检查。</p>
+<p><code>server.https.mode</code> 决定由谁提供 HTTPS，也决定实例能直接验证哪一段访问路径：</p>
 <div class="table-wrapper"><table><thead><tr><th>模式</th><th>公开地址</th><th>本机服务和确认方式</th></tr></thead><tbody>
 <tr><td><code>disabled</code></td><td>HTTP</td><td>Pages 监听 HTTP，并通过该监听器确认网站已生效。</td></tr>
 <tr><td><code>proxy</code></td><td>HTTPS</td><td>Pages 只监听 HTTP 源站；前置代理终止 TLS 并保留原始 Host，Pages 通过本机 HTTP 源站确认网站已生效。</td></tr>
 <tr><td><code>pages</code></td><td>HTTPS</td><td>Pages 同时监听 HTTP 和 HTTPS，管理证书与 ACME；已知 Host 的普通 HTTP 请求跳转到 HTTPS，HTTP-01 挑战直接响应。</td></tr>
 </tbody></table>
 </div>
-<p><code>proxy</code> 模式把外部 TLS、代理健康和转发配置交给部署者，Pages 只确认自己直接控制的 HTTP 源站。这样发布成功表示内容和路由已经在本进程生效，不依赖 Pages 无法可靠观察的代理内部状态。<code>pages</code> 模式的 HTTPS 探测使用本机 HTTPS listener、真实 Host 和证书名称，证书与路由同时可用后才确认地址。</p>
+<p><code>proxy</code> 模式把外部 TLS、代理健康和转发配置交给部署者，Pages 只确认自己直接控制的 HTTP 源站。这样发布成功表示内容和路由已经在本进程生效，不依赖 Pages 无法可靠观察的代理内部状态。<code>pages</code> 模式的 HTTPS 探测使用本机 HTTPS 监听地址、真实 Host 和证书名称，证书与路由同时可用后才确认地址。</p>
+<p>共用 HTTPS 域名的实例可以统一使用 <code>proxy</code> 模式，由前置代理接入域名并保留原始 Host 转发到各实例的 HTTP 监听地址。每个实例只确认自己的本机内容和路由，代理如何分配流量不参与 Pages 部署结果；实例部署完成时间可以不同。</p>
 <p>归档只要求至少一个普通文件。内置服务在目录存在 <code>index.html</code> 时按静态网站处理；没有首页时目录请求返回 404，实际文件仍可按完整路径访问。</p>
 <h3 id="实现验收点-4"><a class="header" href="#实现验收点-4">实现验收点</a></h3>
 <ul>
-<li>服务程序使用一份 YAML 启动内置 HTTP 服务、同步任务和本机状态，并在启动时完整校验监听器与 HTTPS 责任模式。</li>
+<li>服务程序使用一份 YAML 启动内置 HTTP 服务、同步任务和本机状态，并在启动时完整校验监听器与 HTTPS 模式。</li>
 <li><code>pages</code> 只负责编排运行流程，<code>storage</code> 负责本地状态和内容，<code>certificate</code> 负责证书与 ACME，三个包的依赖保持单向。</li>
 <li>内置发布器只接收已经完成摘要、路径、大小、条目和符号链接检查的内容。</li>
 <li>启动恢复使用迭代访问；同一仓库发布串行，不同仓库可以并行。</li>
-<li>发布器错误恢复旧入口，成功关闭入口后核心再清理内容。</li>
+<li>本机监听器检查通过后才切换路由；关闭站点时先移除路由再清理内容。</li>
 <li><code>disabled</code> 通过 HTTP 服务和探测，<code>proxy</code> 通过本机 HTTP 源站服务和探测，<code>pages</code> 通过本机 HTTPS 服务和证书探测。</li>
 <li><code>proxy</code> 向 Gitea 注册 HTTPS 根地址，同时不启动证书、ACME 或 HTTP-01 处理。</li>
+<li>共用根地址的代理实例分别通过本机监听地址 确认内容，公共代理命中其他实例不会替代本机确认。</li>
 <li>没有 <code>index.html</code> 的有效归档可以发布，实际文件仍可访问。</li>
 <li>服务退出会等待部署、扫描、TXT 和证书维护任务结束，再关闭内嵌 etcd。</li>
 </ul>
@@ -326,7 +330,7 @@
 <div class="table-wrapper"><table><thead><tr><th>YAML 字段</th><th>默认值</th><th>作用</th></tr></thead><tbody>
 <tr><td><code>gitea.url</code></td><td>必填</td><td>Gitea HTTP 或 HTTPS 根地址。</td></tr>
 <tr><td><code>gitea.token</code></td><td>必填</td><td>当前登记实例的通信凭据。</td></tr>
-<tr><td><code>pages.root_url</code></td><td>必填</td><td>向 Gitea 登记的公开根地址，使用标准 HTTP 或 HTTPS 端口。</td></tr>
+<tr><td><code>pages.root_url</code></td><td>必填</td><td>向 Gitea 登记的公开 HTTP 或 HTTPS 根地址，省略端口。国际化域名转为 ASCII，根路径末尾的 <code>/</code> 统一省略。</td></tr>
 <tr><td><code>pages.data_root</code></td><td>必填</td><td>内嵌 etcd、网站内容、工作目录和进程锁的绝对根目录。</td></tr>
 <tr><td><code>pages.custom_root</code></td><td>空</td><td>自定义平台资源绝对目录。</td></tr>
 <tr><td><code>server.http_listen</code></td><td>必填</td><td>内置 HTTP 监听地址。</td></tr>
@@ -371,7 +375,7 @@
 <li><code>cleanup_pages</code> 可以通过标准 cron 配置调整周期，默认在启动后和每天执行。</li>
 <li><code>[storage.pages]</code> 可以继承通用存储或使用 Gitea 已支持的远程后端，Pages 实例只通过鉴权接口下载内容。</li>
 <li>标准程序只通过 <code>--config</code> 读取严格 YAML，未知字段、额外文档和不一致的 HTTPS 模式在启动时返回具体错误。</li>
-<li>Gitea 地址可以使用 HTTP 或 HTTPS；<code>pages.root_url</code> 与 HTTPS 责任模式保持一致。</li>
+<li>Gitea 地址可以使用 HTTP 或 HTTPS；<code>pages.root_url</code> 与 HTTPS 模式保持一致。</li>
 <li><code>proxy</code> 只要求 HTTP listener；<code>pages</code> 同时要求 HTTP 和 HTTPS listener，并加载证书配置。</li>
 <li>Pages 业务 TXT 与 lego DNS-01 可以使用不同解析器，ACME 解析器空值继承业务 TXT 解析器。</li>
 <li>DNS-01 provider 名称和参数来自 YAML，参数构造结束后恢复进程环境，凭据不会进入 etcd 或 Gitea 上报。</li>
@@ -394,13 +398,13 @@
 </ul>
 <h2 id="证书txt-与故障恢复边界"><a class="header" href="#证书txt-与故障恢复边界">证书、TXT 与故障恢复边界</a></h2>
 <p>证书、ACME、挑战和私钥由 Pages 维护；Gitea 只保存业务 TXT 结果、实例地址和最终发布错误。业务 TXT 的两端检查见<a href="access-and-domains.html#%E4%B8%9A%E5%8A%A1-txt-%E6%A0%A1%E9%AA%8C%E4%B8%8E%E5%85%A8%E5%B1%80%E9%85%8D%E7%BD%AE">访问章节</a>，证书细节见<a href="certificates.html">证书章节</a>。</p>
-<p>Gitea 失联时 Pages 使用最后确认的本机状态继续服务，并在本机维护 TXT、证书和清理工作。结果上报失败时 etcd 保留每个站点一份最新待确认结果；etcd 本身无法写入时直接尝试上报当前失败，并由后续扫描重新确认。收到 <code>state_changed</code> 后按最新站点事实重新部署。状态损坏时停止 Pages，清理 YAML 中 <code>pages.data_root</code> 指定的数据根目录，再重启实例。空数据根目录会使 Pages 以首次同步方式按 Gitea 提供的时间顺序查询全部站点并重新部署；这条运维恢复路径不需要额外的本地版本状态。</p>
+<p>Gitea 失联时 Pages 使用最后确认的本机状态继续服务，并在本机维护 TXT、证书和清理工作。结果上报失败时 etcd 保留每个站点一份最新待确认结果；etcd 本身无法写入时直接尝试上报当前失败，并由后续扫描重新确认。收到 <code>state_changed</code> 后按最新站点状态重新部署。状态损坏时停止 Pages，清理 YAML 中 <code>pages.data_root</code> 指定的数据根目录，再重启实例。空数据根目录会使 Pages 以首次同步方式按 Gitea 提供的时间顺序查询全部站点并重新部署；这条运维恢复路径不需要额外的本地版本状态。</p>
 <h3 id="实现验收点-7"><a class="header" href="#实现验收点-7">实现验收点</a></h3>
 <ul>
 <li>Gitea 不保存 ACME 订单、证书、私钥或 DNS 凭据。</li>
 <li>失联期间已生效网站继续服务，恢复后从本机状态继续同步。</li>
-<li>结果上报只有一份待确认内容，旧结果不会覆盖较新的站点事实。</li>
-<li>本地状态无法写入时使用现有结果接口直接上报错误，恢复后仍按最新事实重试。</li>
+<li>结果上报只有一份待确认内容，旧结果不会覆盖较新的站点状态。</li>
+<li>本地状态无法写入时使用现有结果接口直接上报错误，恢复后仍按最新状态重试。</li>
 <li>清理数据根目录并重启后从空状态开始，按 Gitea 时间顺序完成全量同步并重新部署。</li>
 </ul>
 <h2 id="验证范围"><a class="header" href="#验证范围">验证范围</a></h2>
@@ -416,7 +420,7 @@
 <h3 id="实现验收点-8"><a class="header" href="#实现验收点-8">实现验收点</a></h3>
 <ul>
 <li>测试分别断言成品已准备、内容已安装、配置已应用和访客入口已发布。</li>
-<li>Gitea 测试遵循仓库 Make 入口；Pages 测试覆盖三种 HTTPS 责任模式和内嵌 etcd 恢复。</li>
+<li>Gitea 测试遵循仓库 Make 入口；Pages 测试覆盖三种 HTTPS 模式和内嵌 etcd 恢复。</li>
 <li>归档测试覆盖路径逃逸、实际展开限额、符号链接、特殊文件、原子切换和旧目录保护。</li>
 </ul>
 
