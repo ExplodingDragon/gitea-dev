@@ -5,7 +5,7 @@
 # Gitea Pages
 
 - [总体设计](pages/README.md)
-- [实施准备与工程入口](pages/implementation.md)
+- [工程入口与验证](pages/implementation.md)
 - [GitHub Pages 调研与功能评估](pages/github-pages-research.md)
 - [通信、同步与状态展示](pages/communication.md)
 - [发布、TAR.GZ 存储与访问](pages/publishing.md)

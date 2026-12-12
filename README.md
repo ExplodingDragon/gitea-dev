@@ -26,4 +26,4 @@
 
 ## Pages 开发说明
 
-顶层仓库使用 `main` 记录设计文档和各子仓库版本；`gitea/` 子仓库的 Pages 变更位于 `feat-pages`，`gitea-page/` 使用自己的 `main`。Pages 服务的模块路径为 `gitea.dev/page`。工程入口与实现验收见 [实施准备](src/pages/implementation.md)，产品和协议行为见 [Pages 设计](src/pages/README.md)。
+顶层仓库的 `main` 记录设计文档和各子仓库版本，`gitea/` 指向已验证的 `self` 提交。开发 Pages PR 时在 `gitea/` 选择 `feat-pages` 分支，`gitea-page/` 使用自己的 `main`。Pages 服务的模块路径为 `gitea.dev/page`。启动与检查命令见 [工程入口与验证](src/pages/implementation.md)，产品和协议行为见 [Pages 设计](src/pages/README.md)。

@@ -1,15 +1,20 @@
-Adds repository Pages backed by the separately deployed [gitea-pages](https://github.com/ExplodingDragon/gitea-pages) service. Gitea manages publishing settings, content versions, domain ownership, registered instances, and deployment results. Keeping the serving process separate lets a site continue serving its last confirmed deployment during a temporary Gitea outage.
+Adds public repository sites served by [gitea-pages](https://github.com/ExplodingDragon/gitea-pages). Publish a branch directory, an Actions artifact, or a TAR.GZ upload. Keep, annotate, restore, or delete versions independently of the source. A `.pages` repository serves the owner homepage.
 
-Sites can be published from a branch directory, Gitea Actions, or a web/API TAR.GZ upload. Repository administrators can annotate, retain, restore, and delete versions and set automatic retention. Project sites use `https://<owner>.<pages-domain>/<repository>/`; a repository named `.pages` provides the owner site at `https://<owner>.<pages-domain>/`.
+Each instance deploys locally so sites can stay online during a Gitea outage. Instances can share a public URL behind a proxy. Deployment details group results by address and identify which instance needs attention. Gitea verifies custom domains by TXT by default.
 
-Custom domains use TXT ownership verification and expose the deployment result from each Pages instance. Pages sites are public, including sites built from private repositories. Changing a public repository to private disables its site until a repository administrator enables it again.
+Sites are public even with private source code. Making a repository private disables its site until an administrator enables it again.
 
-## Screenshots
+| Before | After |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions-before.png?v=20261213" alt="Deployment details · Before" width="320"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions.png?v=20261213" alt="Deployment details · After" width="264"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-list-before.png?v=20261213" alt="Versions · Before" width="438"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-list.png?v=20261213" alt="Versions · After" width="438"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings-before.png?v=20261213" alt="Settings · Before" width="438"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings.png?v=20261213" alt="Settings · After" width="438"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances-before.png?v=20261213" alt="Instances · Before" width="436"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances.png?v=20261213" alt="Instances · After" width="436"> |
 
-![Repository Pages settings](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings.png?v=20261101)
-![Pages versions and deployment results](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions.png?v=20261101)
-![Editing a Pages version](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-version-edit.png?v=20261101)
-![Pages publication workflow in Gitea Actions](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-actions.png?v=20261101)
-![Pages instance administration](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances.png?v=20261101)
+<img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-version-edit.png?v=20261213" alt="Edit version" width="326">
+
+[Actions workflow](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-actions.png)
 
 Related: https://github.com/go-gitea/gitea/issues/302, https://github.com/go-gitea/gitea/issues/23521, https://github.com/go-gitea/gitea/issues/28907
+
+Assisted-by: Codex:GPT-6
