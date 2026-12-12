@@ -1,15 +1,20 @@
-本变更为 Gitea 增加仓库 Pages，并由独立部署的 [gitea-pages](https://github.com/ExplodingDragon/gitea-pages) 服务提供网站。Gitea 管理发布设置、内容版本、域名所有权、已登记实例和部署结果。网站服务与 Gitea 分开运行，因此 Gitea 暂时不可用时仍可继续提供最后一次确认的部署。
+通过独立部署的 [gitea-pages](https://github.com/ExplodingDragon/gitea-pages) 提供公开的仓库网站。可以发布分支目录、Actions 成品或上传的 TAR.GZ，按需保留、注释、恢复和删除版本。名为 `.pages` 的仓库提供所有者主页。
 
-网站内容可以来自分支目录、Gitea Actions 或网页/API 上传的 TAR.GZ。仓库管理员可以为版本填写备注、永久保留、恢复和删除版本，并设置自动保留数量。项目站点使用 `https://<所有者>.<Pages 域名>/<仓库>/`；名称为 `.pages` 的仓库提供 `https://<所有者>.<Pages 域名>/` 所有者主页。
+每个实例都在本机部署网站，Gitea 暂时不可用时仍可提供访问。多个实例可在代理后共用一个公开地址。部署详情按地址汇总结果，并指出具体哪个实例需要处理。Gitea 默认通过 TXT 记录验证自定义域名。
 
-自定义域名使用 TXT 所有权校验，并展示各 Pages 实例的部署结果。Pages 网站均可公开访问，包括由私有仓库生成的网站。公开仓库转为私有仓库时，Gitea 会关闭站点，仓库管理员重新启用后才恢复发布。
+即使源码来自私有仓库，网站也公开可见。公开仓库转为私有时，站点会关闭，直到管理员重新启用。
 
-## 截图
+| 调整前 | 调整后 |
+| --- | --- |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions-before.png?v=20261213" alt="部署详情 · 调整前" width="320"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions.png?v=20261213" alt="部署详情 · 调整后" width="264"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-list-before.png?v=20261213" alt="版本列表 · 调整前" width="438"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-list.png?v=20261213" alt="版本列表 · 调整后" width="438"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings-before.png?v=20261213" alt="仓库设置 · 调整前" width="438"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings.png?v=20261213" alt="仓库设置 · 调整后" width="438"> |
+| <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances-before.png?v=20261213" alt="实例管理 · 调整前" width="436"> | <img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances.png?v=20261213" alt="实例管理 · 调整后" width="436"> |
 
-![仓库 Pages 设置](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-settings.png?v=20261101)
-![Pages 版本与部署结果](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-versions.png?v=20261101)
-![编辑 Pages 版本](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-version-edit.png?v=20261101)
-![Gitea Actions 中的 Pages 发布工作流](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-actions.png?v=20261101)
-![Pages 实例管理](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-instances.png?v=20261101)
+<img src="https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-version-edit.png?v=20261213" alt="编辑版本" width="326">
 
-相关内容：https://github.com/go-gitea/gitea/issues/302、https://github.com/go-gitea/gitea/issues/23521、https://github.com/go-gitea/gitea/issues/28907
+[Actions 发布工作流](https://raw.githubusercontent.com/ExplodingDragon/gitea-dev/main/pr/page/pages-actions.png)
+
+相关问题：https://github.com/go-gitea/gitea/issues/302, https://github.com/go-gitea/gitea/issues/23521, https://github.com/go-gitea/gitea/issues/28907
+
+Assisted-by: Codex:GPT-6
