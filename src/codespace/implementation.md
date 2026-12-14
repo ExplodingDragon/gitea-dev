@@ -103,26 +103,24 @@ Web IDE 端到端验证使用独立的伪提供方镜像，覆盖镜像解析、
 
 ## 真实环境验证
 
-Kubernetes 端到端测试在专用测试集群中使用摘要固定的平台镜像和独立命名空间。一个集群由同一套 Manager 控制面协调集群级 GiteaSite 和 EnvironmentTemplate；独立命名空间用于组织测试资源，其他 Manager 安装需要在测试前停用，以避免两套控制面修改同一资源。Kata、Sysbox 与 Native 通过同一入口分别执行，使结果明确对应实际 RuntimeClass、默认 CRI、Device Plugin、CDI 与 StorageClass。测试在 Runtime Pod 内验证 Docker、Dev Container 和持久卷，而不是借用开发机的容器运行时。CI 为三种运行方式分别准备全新 k3s worker，导入同一份平台镜像产物；节点准备、测试内核缓存和执行步骤由 [E2E 指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md)维护。
+站点、环境模板和组件都是集群级资源。端到端测试使用专用集群，由同一套 Manager 管理这些资源，避免多套控制面同时修改测试对象。测试进程模拟 Gitea 协议服务，Manager 通过公开协议访问它；Gitea 侧的业务适配由 Gitea 仓库验证。
 
-测试开始前检查集群能力、核心镜像、伪 Web IDE OCI 布局和测试协议服务监听地址，随后覆盖组件身份、Leader 切换、访问路径、S3 兼容缓存和完整生命周期。测试进程提供 Gitea 协议对端，使 Kubernetes 平台测试不依赖另一套产品部署；Gitea 对 Manager 的适配由 Gitea 仓库测试验证。Runtime 内执行的测试及时输出场景开始、结果和失败信息，便于区分外部下载缓慢与执行阻塞。成功后清理测试资源；失败时先收集资源状态、事件和组件日志，再执行清理，诊断文件保留用于定位。
+CI 为 Kata、Sysbox 和 Native 分别准备独立的 k3s 节点，按摘要导入同一份平台镜像。Kata 使用发行包自带的来宾内核。Docker 持久化测试复用 Agent 的启动流程和 PID 1 进程管理逻辑，确保容器、网络与卷恢复都在目标 Runtime Pod 中执行。节点准备、运行命令和故障排查见 [E2E 指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md)。
 
-Docker 持久化测试复用 Agent 的 Docker 启动与 PID 1 监督入口，使 cgroup 准备、网络和关停行为与产品一致。首次 Pod 初始化卷，替换 Pod 检查并挂载已有文件系统，再验证保存的容器和工作区数据。故障诊断使用有限期限读取资源状态和日志；来宾内核日志依赖 Pod 仍可访问，Pod 已退出时由 CI 保存的节点内核及容器运行时日志补充原因。
-
-官方 Feature 会从外部下载软件包和二进制。真实环境测试为此保留有界的下载时间，并让外层测试期限大于内层执行期限，使慢速网络下仍能完成安装和失败清理；普通测试仍使用原有的快速入口。
+部分 Feature 需要下载外部软件包。外层测试为容器内命令结束、收集诊断和清理预留时间，便于区分下载超时与运行时退出。测试按本轮创建的对象和运行标识清理资源，站点命名空间由站点控制器根据归属关系回收。
 
 ### 实现验收点
 
 - 测试开始前检查集群 API、所选 RuntimeClass 或默认 CRI、StorageClass、镜像和凭据；Native 还检查测试设备资源与 CDI 定义。
 - 测试集群在执行期间由本轮测试安装的 Manager 控制面协调。
-- 每种支持的隔离模式完成 create、stop、resume、delete 和访问验证。
+- 每种隔离模式都能创建、停止、恢复和删除工作区。创建与恢复后通过 SSH 验证双向端口转发，并在主容器的具名网络命名空间中创建 TUN、TAP、veth 和网桥。
 - 停用构建缓存时，镜像缓存仍持有有效写入租约。重新启用构建缓存并切换 Manager Leader 后，两个 Registry 分别以原身份续租。Gateway 通过自己的控制连接恢复路由和访问授权。
 - Runtime Pod 内通过生产 Docker 启动和 PID 1 监督流程验证数据恢复，并执行 Dev Container 官方场景。
 - Runtime 内的测试结果在场景结束时立即输出，失败信息保留到外层测试日志。
 - 诊断请求使用有限期限，保存可取得的 Pod 状态、日志及节点运行时证据，并继续清理测试资源。
 - 工作区创建时通过镜像缓存拉取 OCI Feature，向构建缓存发布成品镜像和 BuildKit 缓存。使用独立的 S3 兼容服务验证构建缓存的读写和清理。
 - 测试协议服务只实现端到端场景需要的 Gitea 行为，Manager 仍通过公开协议和真实网络连接访问它。
-- 测试结束后自动确认没有孤立资源。
+- 测试结束后确认本轮站点、组件、模板和测试命名空间已删除。测试或清理失败时保留诊断文件，已存在的诊断目录保持原样。
 - Kata 验证首次块卷初始化，以及替换 Pod 后检查并挂载原文件系统的数据恢复行为。
 - Sysbox 验证隔离用户映射和文件系统 PVC；Native 使用本地 Device Plugin 验证 CDI 环境变量选择、设备节点选择和手动映射，覆盖普通用户设备读写、挂载、环境以及恢复后的分配和附加组变化。
 

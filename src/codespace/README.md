@@ -20,7 +20,7 @@ Gitea 是用户、仓库权限和业务状态的权威来源；Manager 是运行
 | Manager            | 站点接入、资源控制器、操作协调和状态报告                      |
 | Kubernetes         | 调度、命名空间、配额、持久卷、工作负载和 Leader Lease         |
 | Codespace Agent    | Runtime Pod 的 PID 1，管理专属 Docker、Dev Container 和访问流 |
-| Gateway            | HTTP/WebSocket、SSH、SFTP 和回环端口转发入口                  |
+| Gateway            | HTTP/WebSocket、SSH、SFTP 和 SSH 端口转发入口                  |
 | Image Mirror       | 按允许列表提供可共享的 OCI 镜像和 Feature 拉取缓存             |
 | Build Cache        | 按站点和用户隔离的构建结果与 Feature 成品缓存                  |
 | codespace-proto-go | Gitea 与 Manager 共享的公共业务协议                           |

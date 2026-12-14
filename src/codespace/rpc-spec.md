@@ -9,9 +9,8 @@
 | `ManagerService`         | Manager → Gitea         | `codespace-proto-go` | Manager 身份、生命周期、运行材料、日志、状态和访问判定 |
 | `ComponentService`       | Gateway、Image Mirror、Build Cache → Manager | Codespace 内部 | 组件配置、访问授权、Agent 票据和两类缓存的维护许可 |
 | `AgentControlService`    | Agent ↔ Manager        | Codespace 内部       | Runtime 命令、结果、心跳和日志                         |
-| `AgentAccessService`     | Gateway ↔ Agent        | Codespace 内部       | Shell、命令、SFTP、HTTP 和回环端口转发                 |
+| `AgentAccessService`     | Gateway ↔ Agent        | Codespace 内部       | Shell、命令、SFTP、HTTP 和 SSH 端口转发                 |
 | `RuntimeEndpointService` | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 管理 HTTP Endpoint                |
-| `RuntimeUSBIPService`    | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 执行受限 USB/IP 客户端操作        |
 | `RuntimeEventService`    | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 上报实例事件，由 Manager 限流并写入日志 |
 
 Gitea 接口只表达 Codespace 业务语义；Kubernetes、Pod 和缓存后端留在 Manager 与内部协议。平台使用同一个二进制交付各组件，但 Manager、Agent、Gateway、Image Mirror、Build Cache 和 Runtime 命令运行在不同进程或 Pod 中，仍需要明确的进程间通信。生成代码和调用端统一使用 Connect v2，通过 HTTP 传输适配器承载 Connect/gRPC，复用双向流、取消、背压、消息限制和 mTLS，避免维护额外的自定义传输格式。身份从请求元数据传入认证上下文，业务方法直接接收和返回 Proto 消息。
@@ -106,19 +105,13 @@ Agent 资源报告只包含当次采集成功的指标，缺失项由 Manager �
 
 Gateway 使用按能力签发的短期票据访问 Shell、命令、SFTP、HTTP Endpoint 或回环端口。票据中的 `format_version` 标识签名内容格式，与 RPC 服务版本分别管理；签名覆盖期限、实例、Pod、目标版本和访问能力，Agent 按这些事实验证访问。Shell 与命令是两种独立能力，因为 SSH Shell 请求可以在没有 PTY 时通过标准输入接收脚本，而命令请求携带需要由登录 Shell 求值的明确内容。PTY 是这两种请求都可以附带的终端属性。Manager 按请求的能力签发票据，Agent 校验票据后执行相应操作。VS Code Remote-SSH 等客户端因此可以通过无 PTY Shell 执行初始化脚本。Dev Container 通过挂载的 Unix socket 管理 Endpoint，不需要访问 Manager 网络端口。
 
-远程转发复用同一票据模型，监听和接受连接使用两种独立能力。`ReverseTCPListen` 的目标是容器 TCP 绑定或 USB/IP 来源二选一；Agent 创建监听后返回 `reverse_tcp_ready.port`。普通绑定使用主容器网络命名空间，USB/IP 使用 Agent 回环随机端口。后续监听流报告连接 ID，Gateway 为每个连接建立独立 Access 流。监听 ID 和连接 ID 仅在当前 Runtime 内存中有效；全部待接受和已建立连接共享现有上限，未在 30 秒内领取的待接受连接释放。
+远程转发复用同一票据模型，监听和接受连接分别授权。`ReverseTCPListen` 携带监听 ID、地址和端口。Agent 在主容器网络命名空间中绑定地址；端口为零时由内核分配，实际端口通过 `reverse_tcp_ready.port` 返回。监听流随后报告连接 ID，Gateway 为每个连接建立独立的 Access 流。监听 ID 和连接 ID 只在本次 Runtime 中有效。待领取和已建立的连接共享数量上限，待领取连接在 30 秒后自动释放。
 
-`Access` 的 `accepted` 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 回环转发共用 TCP 消息语义：`stdin` 与 `stdout` 传输数据，`stdin_eof` 只结束向目标发送，`stdout_eof` 只表示目标停止发送，`exit_status` 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。
+`Access` 的 `accepted` 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 端口转发共用 TCP 消息语义：`stdin` 与 `stdout` 传输数据，`stdin_eof` 只结束向目标发送，`stdout_eof` 只表示目标停止发送，`exit_status` 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。
 
-Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再通过 Access 流转发数据。SSH 本地转发选择主容器，HTTP Endpoint 使用当前访问目标中保存的容器 ID，因此 Compose 辅助服务也能使用同一实现。普通反向监听复用同一套命名空间查询。每次创建 socket 都读取 Docker 的当前运行 PID，并打开对应的网络命名空间句柄；进入命名空间完成创建后即释放句柄，数据传输由 socket 保持原网络归属。
+SSH 本地转发连接主容器，HTTP Endpoint 连接端点所属容器。正反向 TCP 共用 Access 数据流，单条 RPC 消息上限为 256 KiB，输出按最多 32 KiB 分块。请求取消、Runtime 停止或执行目标替换时，Agent 取消正在建立的连接并关闭相关数据流。目标容器选择和网络命名空间的处理见 [Gateway 与访问](runtime-platform.md#gateway-与访问)。
 
-正向拨号在锁定的系统线程上依次尝试字面量 `127.0.0.1` 和 `::1`，共用 15 秒期限。显式指定地址族是为了让 socket 创建始终发生在目标命名空间，避免域名解析和并行拨号创建的新 goroutine 使用 Agent 网络。正反向 TCP 共用流转发逻辑，单条 RPC 消息上限为 256 KiB，输出最多按 32 KiB 分块。请求取消、Runtime 停止或执行目标替换时，取消正在进行的拨号并关闭已建立连接；普通 Endpoint 列表更新保留其他有效数据流。
-
-`RuntimeUSBIPService` 与 Endpoint 服务共用挂载到主 Dev Container 的 Agent Unix socket。创建和恢复时根据 Kata/VHCI 能力安装平台 CLI，插件据此显示功能。客户端提供 `sources`、`list [--source name]`、`attach <bus-id> [--source name]`、`status`、`detach <port>`。Agent 根据来源注册记录调用标准 `usbip --tcp-port <分配端口>`，容器内调用者只需选择来源。仅有一个来源时 attach 可以自动选择，多个来源时必须指定。list 对来源并行查询，最多四个命令同时执行，共用 30 秒总期限，单个来源失败保留其他结果。插件子进程期限为 35 秒；来源关闭会取消仍在执行的对应命令，已建立设备流的生命周期独立于短命令期限。
-
-内部响应携带来源名、监听 ID、实际端口及命令输出。CLI 的 sources/list/status JSON 为 `version: 1`、`sources` 和 `devices`，来源项包含 `name` 和可选 `error`，注册仅表示 SSH 入口存在。设备通过 `(source, busId)` 区分，包含 `description` 及可取得的 `vendorId`、`productId`。status 保留标准 usbip 输出中的远端地址和端口来匹配来源，并提供数值 VHCI `port` 和 `state`；零是有效端口，来源或远端记录缺失时对应字符串为空，仍可按 VHCI 端口解绑。无法识别的单来源列表输出记录为来源错误，status 格式错误明确失败，避免把解析失败显示为空列表。
-
-`stop_listening` 停止新连接并关闭尚未领取的连接，Agent 完成后发送 `exit_status=0`；Gateway 等待已经发起的 SSH channel 打开完成后确认取消。普通 TCP 已建立连接保留到各自数据流结束，USB/IP 来源则同时关闭设备连接，使内核感知设备移除。SSH 连接断开会取消其所有数据流；Runtime 停止或主容器更换会统一回收监听和连接。监听控制流意外失败结束所属 SSH 连接，以便客户端明确发现转发失效。本地 Unix socket 与回环来源入口属于当前工作区信任接口，跨组件授权来自 SSH、Manager 票据和 Agent mTLS。
+收到 `stop_listening` 后，Agent 停止监听并关闭待领取的连接，然后发送 `exit_status=0`。Gateway 等待已发起的 SSH 通道打开操作结束，再向客户端确认取消。已建立的连接继续传输，直到各自的数据流结束。监听控制流意外中断时，Gateway 关闭所属 SSH 连接，使客户端能够发现转发失效。
 
 内部 Proto 生成到 `codespace/internal/rpc`，从 Go 包边界上阻止其他仓库依赖运行实现。需要跨越 Gitea 与 Manager 的业务类型由公共协议定义，内部协议直接引用这些类型，避免维护重复消息。
 
@@ -134,18 +127,14 @@ Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再
 - 无 PTY Shell 能持续读取标准输入直到 EOF；命令请求必须携带非空命令，二者不能共用同一能力票据。
 - TCP 目标连接成功前不会发送 `accepted`，Shell、命令与 SFTP 在 exec 附着后发送确认。
 - TCP 数据先于对应方向的 EOF 到达，单向 EOF 保留反向传输，stderr 不进入 HTTP、WebSocket 或 SFTP 数据。
-- 请求取消能够取消尚未完成的 Dial，并释放已建立的 TCP 连接；Runtime 停止和执行目标替换执行相同清理。
+- 请求取消能够取消尚未完成的拨号，并释放已建立的 TCP 连接；Runtime 停止和执行目标替换执行相同清理。
 - TCP 连接与传输错误通过 RPC 返回，Shell、命令和 SFTP 保留 exec 退出状态；正常 TCP 结束保留独立的半关闭语义。
 - IPv4-only 和 IPv6-only 服务都在目标容器中连接；Agent 同端口的回环服务不会被选中，Compose Endpoint 连接其实际所属容器。
 - 日志队列满或上传失败时，控制命令和执行结果继续按生命周期事实推进。
 - 单项资源采集成功即可更新对应缓存；发往 Gitea 的统计仍是完整快照。
 - Dev Container 可以通过本地 socket 增删和查询 Endpoint。
-- 普通 TCP 与 USB/IP 共享监听管理和半关闭传输；监听与接受使用独立票据，普通监听取消保留已建立连接，USB/IP 来源取消关闭对应设备流。
-- 多个转发在同一 SSH 连接共存，取消确认后不再打开该绑定的新 channel；来源重连使用新监听 ID，旧清理不影响新来源。
-- 本地 USB/IP API 提供 sources/list/attach/status/detach，选择来源和 VHCI 端口；来源名重复明确失败，多个来源的同名设备通过来源加 bus ID 区分。
-- 创建和恢复都按当前能力安装或清除平台 USB 命令，插件据此展示功能；短命令超时会结束该次执行，已建立的数据连接使用会话生命周期。
-- JSON 查询区分无来源、来源查询失败和空设备列表；已导入设备保留 VHCI 端口零，来源断开后仍可查询和断开设备。
-- 来源查询共用总期限，单个来源失败不隐藏其他设备；来源关闭会取消对应的短命令并清理设备流，其他来源保持在线。
+- 监听与接受连接使用独立票据。取消监听保留已建立的连接，SSH 会话断开后回收该会话的全部转发。
+- 同一 SSH 会话可以持有多个转发。取消确认后该监听停止打开新通道；重新绑定使用新的监听 ID。
 - 公共业务类型在公共协议中只有一份定义。
 - `PrepareVolume` 只接受当前身份和操作许可；格式化请求重复调用明确失败，挂载成功确认可重复提交。
 - Image Mirror 和 Build Cache 的许可分别来自对应组件一次成功获取或续约租约的确认；发送、等待和服务运行均受对应许可到期控制。

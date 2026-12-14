@@ -132,7 +132,7 @@ Native 用于需要 Kubernetes Device Plugin 资源的开发环境。模板按�
 
 手动映射可以独立于节点 CDI 使用：设备来源是 Runtime 中已有的设备节点或设备目录；挂载来源可选择 Runtime 路径，或管理员显式授权的节点路径。节点路径先挂载到 Runtime 的独立目录，再传给主 Dev Container，使驱动文件等补充内容不会覆盖 Runtime 自身的系统目录。节点路径授权属于管理员对模板的信任范围，与 kubelet 的设备分配分别管理。字段和预填建议见 [Helm 指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#choose-a-workspace-runtime)。
 
-Agent 在创建和恢复时整理当前设备分配，将选中的 CDI 配置及手动映射合并为内部 Docker 使用的一个稳定 CDI 入口。来自节点 CDI 的设备和绑定挂载按 Runtime 中实际可见的路径转换；所需 hook 及其运行依赖也必须在 Runtime 中可用。稳定入口让已有 Dev Container 在恢复后使用新分配，设备准备错误通过当前操作上报；停止和删除使用已有运行状态清理资源。
+Manager 在保存模板时检查手动映射，Agent 在展开设备目录和 CDI 配置后检查实际目标，避免挂载遮住平台命令、通信目录或 TUN 设备。创建和恢复时，Agent 将当前分配的 CDI 配置及手动映射合并为内部 Docker 使用的一个稳定 CDI 入口。来自节点 CDI 的设备和绑定挂载按 Runtime 中实际可见的路径转换；所需 hook 及其运行依赖也必须在 Runtime 中可用。稳定入口让已有 Dev Container 在恢复后使用新分配，设备准备错误通过当前操作上报；停止和删除使用已有运行状态清理资源。
 
 CDI 环境修改作用于容器初始进程。Agent 另将已选 CDI 规格和模板声明的设备环境加入远程环境，使标准生命周期、模板脚本、SSH 与 Web IDE 的 Docker Exec 取得相同分配。恢复时先重新探测基础环境，再应用当前设备环境，清除旧分配不再提供的变量。平台设备只注入主 Dev Container，Compose 辅助服务按仓库配置运行。
 
@@ -154,30 +154,16 @@ Native Runtime Pod 以 root 运行，使用 dockerd 所需的固定 capability�
 - Dockerfile 与 Compose 主服务获得相同平台设备配置，辅助服务保留仓库声明。
 - GPU 标记满足标准要求并统一“全部 GPU”写法；其他数量或 ID 选择明确失败，未标记时沿用标准 Docker 能力检查。
 
-### Kata USB 设备
+### 容器网络实验
 
-Agent 在 Kata Runtime 中发现活动的 `vhci_hcd` 控制器时启用 USB/IP，并使用平台镜像中的标准客户端。用户通过已有 SSH 身份建立 `-R usbip.<来源名>:3240:<服务端>:<端口>`，SSH 客户端访问实际服务端。Agent 将每个逻辑来源绑定到独立回环随机端口，使 USB/IP 与 Dev Container 的普通端口分离。来源命名、CLI 和转发协议见 [组件与 Agent](rpc-spec.md#组件与-agent)，用户操作见 [USB 连接指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/docs/usbip.md)。
+主 Dev Container 在自己的网络命名空间内进行网络实验。TUN/TAP 使用字符设备 `/dev/net/tun`，veth 和网桥使用各自的内核网络功能。Sysbox 和 Native 从节点挂载 TUN 字符设备，Kata 使用来宾内核提供的设备。Agent 在启动 Docker 前打开字符设备 `10:200` 并查询 TUN/TAP 支持情况。veth、网桥和具名网络命名空间需要在目标环境中分别验证。
 
-创建和恢复按当前能力准备平台 USB CLI。VS Code 与 DSH 的集成按能力显示各自的 USB 管理入口，通过 CLI JSON 查询和修改设备。能力查询失败只影响 USB 界面；转发断开后仍可查询和解绑已导入设备。操作错误保留已有列表，超时后查询实际状态，由用户决定是否重试，避免重复执行结果未知的设备操作。
-
-Agent 显式挂载来宾 devtmpfs，再将其非递归映射到主 Dev Container 的标准 `/dev`，让设备节点随内核热插拔直接出现。外层 Pod 的 `/dev` 通常是独立 tmpfs，不能替代来宾设备树。主容器分别保留 `/dev/pts`、`/dev/shm` 和 `/dev/mqueue`，共享 IPC 与共享内存设置继续采用 Docker 语义。最终创建请求追加原始 USB、USB 串口、CDC ACM、I²C、SPI、USB miscellaneous（含 USBTMC）的字符设备规则，以及处理 eudev netlink 事件所需的 `NET_ADMIN`。HIDRAW 和 GPIO 的主设备号由来宾内核动态分配，因此创建容器时从已注册的字符设备中发现并追加规则；驱动需在创建前加载，已有容器保留创建时的规则。块设备访问与文件系统挂载采用开发配置显式声明的权限，具体准备步骤见 [Helm USB/IP 指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#enable-kata-usbip)。`/dev` 或 `/dev/pts` 存在冲突挂载时明确失败，因为两个来源无法同时定义设备树。
-
-`/dev/mqueue` 在容器 PID 1 启动后、生命周期脚本之前完成挂载。设备准备失败时停止本次已恢复的容器；设备树挂载随 Agent 进程存在，单次操作取消后仍可供后续操作使用。Dev Container 自己启动 udev/eudev 并维护规则、组和非 root 权限，来宾内核提供设备类驱动，平台负责标准设备路径和事件可达性。
-
-同一 Codespace 的进程共享附加设备。每个来源有独立监听身份，取消来源只关闭其待接受连接和设备流；SSH 会话结束回收该会话的全部转发，Runtime 停止或主容器更换回收全部连接。重新连接后按当前来源和 bus ID 再次附加，逐设备解绑使用 VHCI 端口。
-
-Kata 虚拟机是宿主机与工作区之间的隔离边界；Agent、主 Dev Container 和嵌套 Docker 共享来宾设备视图。所选 handler 的 `privileged_without_host_devices=true` 将来宾能力与 Kubernetes 节点设备分开。默认设备规则只限定默认访问，仓库显式扩大的权限按来宾内同一信任范围处理。SSH、Manager 票据和 Agent mTLS 承担跨组件授权，本地 Agent socket 属于工作区信任接口。设备服务端和来宾驱动仍需独立的安全审查，因为 SSH 认证不能消除恶意设备或驱动漏洞。
+Docker 为主容器添加 `NET_ADMIN`、`NET_RAW` 和 `SYS_ADMIN`，以支持网络配置、原始套接字和具名网络命名空间所需的挂载。默认的 Docker AppArmor 配置会阻止该挂载，因此主容器默认使用 `apparmor=unconfined`；仓库指定的 AppArmor 配置优先。外层 Runtime 负责工作区隔离，节点与 CNI 负责执行网络访问策略。
 
 #### 实现验收点
 
-- 活动 VHCI 自动启用 USB/IP；创建、恢复和插件初始化均按当前能力准备命令与界面，USB 查询失败时端口管理仍可用。
-- USB 命令和插件共用真实状态；隧道断开后仍可查询和解绑，操作超时后的刷新只查询状态。
-- 主 Dev Container 使用来宾 devtmpfs，附加、移除事件可被 udev/eudev 处理，非 root 设备权限符合开发镜像规则。
-- 创建容器时追加受支持的固定字符设备规则及已注册的 HIDRAW、GPIO 主设备号；设备访问同时满足内核驱动和开发配置声明的权限。
-- Dockerfile 与 Compose 主服务得到相同挂载和设备规则；PTY、共享内存、消息队列和仓库其他运行设置正常，辅助服务保留原配置。
-- 操作取消保留 Agent 设备挂载，恢复准备失败停止刚启动的容器，Agent 退出释放挂载。
-- 多来源、同名 bus ID、取消与重连都有明确归属；关闭一个来源保留其他来源，主容器更换回收全部监听。
-- 实际 Kata handler 采用来宾隔离并启用 `privileged_without_host_devices=true`，工作区得到来宾设备而非隐式注入的节点设备。
+- 三种运行方式下，主容器均能访问字符设备 `10:200`，具备权限的用户可以在创建和恢复后建立 TUN/TAP 与具名网络命名空间。
+- Dockerfile 和 Compose 主服务使用相同的 TUN 配置，与目标路径冲突的挂载在创建时报告错误；辅助服务沿用仓库配置。
 
 ### 授权环境与平台命令
 
@@ -312,7 +298,7 @@ Gateway 提供 HTTP/WebSocket、SSH 和 SFTP 入口。Manager 使用 Codespace C
 
 HTTP 与 SSH 服务启动前初始化同一份路由存储。Open Token 兑换、浏览器会话、公开 Endpoint 和 SSH 连接均核对当前路由的站点 UID。HTTP 成功授权缓存 30 秒，并合并同一授权的并发查询。共享查询具有独立的 10 秒预算，每个请求可以取消自己的等待；因此浏览器取消一个资源请求时，其他正在等待同一次授权的请求仍能取得结果。明确拒绝会清除同一目标和身份的已缓存授权。查询暂时失败时，等待者收到错误，已有授权仍按原期限到期。允许结果、并发查询、用户身份与连接限制都包含站点 UID，因为不同 Gitea 实例可能分配相同数字用户或仓库 ID。
 
-运行中的 HTTP 与 SSH 连接通过定期授权复核收敛权限变化。明确拒绝会结束对应访问；查询暂时失败则记录诊断并在下一周期重试，避免控制面短暂故障中断 Shell、WebSocket 或 USB/IP 连接。新的访问仍需成功授权；需要实时授权或签票而服务暂时不可用时，HTTP 返回 `503`，SSH 本次认证失败但不计为错误密钥。站点或 Pod 身份失效、运行许可到期和用户主动关闭分别按各自生命周期结束连接，因此保留已有连接不等于延长 Gateway 的运行许可。
+运行中的 HTTP 与 SSH 连接通过定期授权复核收敛权限变化。明确拒绝会结束对应访问；查询暂时失败则记录诊断并在下一周期重试，避免控制面短暂故障中断 Shell、WebSocket 或 SSH 转发连接。新的访问仍需成功授权；需要实时授权或签票而服务暂时不可用时，HTTP 返回 `503`，SSH 本次认证失败但不计为错误密钥。站点或 Pod 身份失效、运行许可到期和用户主动关闭分别按各自生命周期结束连接，因此保留已有连接不等于延长 Gateway 的运行许可。
 
 Gateway 按端点子域名选择 HTTP 路由。`/.gitea-codespace/open` 用于登录兑换，`/.gitea-codespace/ports/` 前缀和 `/.gitea-codespace/port-session` 用于打开转发端口。其余路径交给当前应用，保留原始编码、重复斜杠和末尾斜杠，因为这些字符可能参与路由匹配。找不到当前端点时返回 `404`，登录兑换成功后回到同源应用路径或根路径。
 
@@ -336,17 +322,17 @@ Manager 按组件 UID、站点的 Gateway UID 和实例的站点 UID 查找路�
 
 Gitea 的 `CheckManager` 短暂超时、不可用或限流时，已验证且配置未变的站点进入 `Unknown`。Manager 在临时失败后等待 5 秒再检查，路由保留期从首次转入 `Unknown` 起最多 60 秒，重试和 Leader 切换沿用原期限。只有当前控制流先前已发布、现在仍完全相同的路由可以保留，避免一次超时切断整站连接。新调度和实时授权等待验证恢复。站点禁用、删除、身份冲突或实例停止、Pod 更换时，Manager 立即撤回受影响的路由。
 
-Gateway SSH 主机密钥由 Manager 生成，私钥保存在 Kubernetes Secret 中。轮换时 Manager 更新当前组件拥有的 Secret，凭据资源版本随 Pod 模板变化并触发 Gateway 滚动更新，再发布新的公钥指纹。会话密钥保持稳定，使已有浏览器会话在主机密钥轮换后仍可验证。使用固定 Secret 名称可以让 Deployment 始终引用当前组件的密钥，组件 UID 与所有者关系则防止同名重建后继承旧密钥。Agent 提供 Shell、命令、SFTP、HTTP Endpoint 和回环端口转发；Dev Container 通过本地 Unix socket 管理 Endpoint。
+Gateway SSH 主机密钥由 Manager 生成，私钥保存在 Kubernetes Secret 中。轮换时 Manager 更新当前组件拥有的 Secret，凭据资源版本随 Pod 模板变化并触发 Gateway 滚动更新，再发布新的公钥指纹。会话密钥保持稳定，使已有浏览器会话在主机密钥轮换后仍可验证。使用固定 Secret 名称可以让 Deployment 始终引用当前组件的密钥，组件 UID 与所有者关系则防止同名重建后继承旧密钥。Agent 提供 Shell、命令、SFTP、HTTP Endpoint 和 SSH 端口转发；Dev Container 通过本地 Unix socket 管理 Endpoint。
 
 SSH Shell 请求启动远程用户在容器账户数据库中配置的登录 Shell。PTY 由客户端单独申请：普通终端带 PTY，`ssh -T` 和 VS Code Remote-SSH 的初始化阶段则可以不带 PTY，并把脚本从标准输入发送给登录 Shell。SSH 命令请求继续使用同一个登录 Shell 的 `-c` 语义执行明确命令。保留两种请求的区别，可以让非交互初始化、交互终端和直接命令都使用相同用户环境，同时避免把空命令解释为另一种操作。
 
-SSH 命令正常退出时先有界排空输出再发送退出状态；断连时同时关闭 RPC 与本地管道，释放被慢客户端阻塞的读取和写入，重复关闭保持幂等。TCP 两个方向分别关闭：客户端 EOF 只关闭目标的写入方向，目标 EOF 只关闭 SSH channel 的发送方向。两个方向均结束后释放连接；错误或取消则结束当前 channel。一个 channel 的结束不影响同一 SSH 连接上的其他 channel，因此端口转发与 Shell 可以独立使用。
+SSH 命令退出后，Gateway 在限定时间内转发剩余输出，再发送退出状态。断连时关闭 RPC 与本地管道，解除阻塞的读写。TCP 的两个方向可以独立结束：客户端发送 EOF 后仍能读取目标返回的数据，目标发送 EOF 后客户端也能继续写入。单条通道结束不影响同一 SSH 连接上的其他通道。
 
-Agent 使用 CNI `pkg/ns` 在授权容器的实际网络命名空间创建 TCP socket：SSH 本地转发连接主 Dev Container，HTTP Endpoint 连接端点所属容器，普通 SSH 远程转发在主容器内监听。每次查询当前 Docker PID 并打开命名空间句柄，避免容器重建后继续使用旧进程。拨号和监听完成后立即离开命名空间，后续数据读写共用同一 TCP 转发实现。这样每条 TCP 连接只需要 socket 和 Access 流，连接复用继续由 Gateway 的标准 HTTP Transport 负责。
+Agent 每次建立 TCP 连接或监听时，都通过 Docker 查询当前容器的 PID，进入对应的网络命名空间创建套接字。SSH 本地转发和远程监听使用主容器，HTTP Endpoint 使用端点所属容器。套接字建立后仍属于原来的网络命名空间，Agent 可以立即退出该命名空间。连接回环服务时，在同一锁定的系统线程上依次尝试 `127.0.0.1` 和 `::1`，避免并行拨号在 Agent 自身的网络中建立连接。
 
-网络命名空间只改变 socket 的网络归属。socket 由 Agent 的进程凭据与 cgroup 创建，并不以 Dev Container 的 `remoteUser` 运行；这是平台代理行为，Runtime Pod 仍是整体资源计量与限制边界。Shell、命令和 SFTP 则通过 Docker exec 使用容器的用户、工作目录和远程环境，因为这些操作依赖容器文件系统与账户权限。IPv4 与 IPv6 回环拨号在同一个命名空间锁定线程中依次尝试字面量地址，防止并行拨号的 goroutine 离开目标网络。
+网络命名空间决定套接字访问哪套网络，进程凭据和 cgroup 仍属于 Agent，因此转发流量和资源计入 Runtime Pod。Shell、命令和 SFTP 依赖容器文件系统和账户权限，通过 Docker exec 使用容器的远程用户、工作目录和环境变量。
 
-SSH 远程转发使用 OpenSSH 标准请求与 channel。普通 `-R` 默认 localhost，支持 IPv4、IPv6、通配地址和端口零；绑定失败直接返回错误，容器共享网络时按其实际网络命名空间执行。`usbip.<来源名>:3240` 则创建 Agent 回环随机端口上的 USB/IP 来源。这一区分让普通转发具有用户预期的容器内行为，同时把内核 USB/IP 客户端的入口留在 Agent。
+OpenSSH 的 `-R` 默认请求 `localhost`，也可以显式绑定 IPv4、IPv6 或通配地址。空绑定地址与 `*` 表示所有可用接口，端口零由内核分配。Gateway 分开处理监听控制消息和数据连接，避免申请访问票据或等待 Agent 确认时阻塞取消监听。取消开始后，Gateway 关闭新到达的连接，只等待已发起的 SSH 通道打开操作结束。
 
 HTTP 继续由 Go `httputil.ReverseProxy` 转发，每个有效 Endpoint 复用长期存在的 `http.Transport`，由标准库管理 HTTP keep-alive 和符合条件的重试。Gateway 到同一 Agent 的 HTTP、WebSocket 与 SSH 数据流共享 mTLS HTTP/2 客户端，每个目标连接占用独立 Access 流。上游 TCP 的 EOF 通过内部协议及时传回，让 HTTP Transport 淘汰失效连接；下一次请求可以创建新的目标连接，而其他正在传输的流保持不变。
 
@@ -369,15 +355,15 @@ Gateway 默认只把 TCP 对端作为客户端地址。只有直接对端属于�
 - SSH 主机私钥只存在于对应 Secret。
 - 单个实例不可用不影响其他实例的路由，Pod 被替换或目标失效后不能获得访问票据。
 - Gateway 快照只读取绑定到自身的站点和实例，站点数量增长不会扩大为全量 Runtime 扫描。
-- SSH 正常退出保留输出和退出码；任一方向半关闭后反向仍可传输，关闭一个转发 channel 不影响其他 channel。
+- SSH 正常退出保留输出和退出码；任一方向半关闭后反向仍可传输，关闭一条转发通道不影响其他通道。
 - 连续 HTTP 请求复用目标 TCP 连接；上游关闭空闲连接后，后续请求可以重新建立连接。
 - 建立失败在预算内释放连接资源；请求取消和 Pod 移除会解除被阻塞的本地管道与 RPC。
 - SSH Shell 在有无 PTY 时都使用远程用户的登录 Shell；无 PTY Shell 能从标准输入执行脚本，命令请求只执行明确的非空命令。
 - 每张票据只绑定一种访问能力。
 - 本地端口转发只访问当前主 Dev Container 的回环地址；HTTP Endpoint 使用各自容器的网络命名空间，支持 IPv4-only 和 IPv6-only 服务。
 - Agent 与目标容器的同名回环端口相互独立，拨号只命中授权目标；Runtime 停止或执行目标替换会取消拨号并结束 TCP 连接。
-- 普通远程转发在主 Dev Container 内监听，端口零返回实际端口；`forwarded-tcpip` 使用原请求的绑定地址和实际端口，OpenSSH 能匹配对应转发。USB/IP 特殊绑定在 Agent 回环随机端口监听，并保留来源名及逻辑端口 3240 作为 SSH channel 的地址。
-- 每个反向 TCP 连接使用独立 Access 流和 SSH channel，复用 Gateway 到 Agent 的 mTLS HTTP/2 连接。取消普通监听后已建立的 channel 继续传输；取消 USB/IP 来源会结束其设备流。取消成功回复前完成新连接接受和 channel 打开的交接；监听控制流失败结束所属 SSH 连接，单个数据 channel 的失败不关闭其他转发。
+- 远程转发在主 Dev Container 内监听，端口零返回实际端口；`forwarded-tcpip` 使用原请求的绑定地址和实际端口，OpenSSH 能匹配对应转发。
+- 每个反向 TCP 连接拥有独立的 Access 流和 SSH 通道。申请数据连接时可以取消监听，确认取消后只保留已建立的通道。监听控制流异常中断时关闭所属 SSH 连接。
 - Pod、Agent 身份或地址变化后释放旧客户端和活动流；端点移除或可见性变化结束对应 HTTP 访问。展示信息与端点列表更新保留未改变目标的连接，新的票据仍绑定当前目标版本。
 - 同名 Service 始终只提供 `80/http` 与 `22/ssh`，切换发布方式不会重建 Gateway Deployment。
 - 一个副本签发的浏览器会话可以由同组件的其他副本验证，并继续校验站点、用户、实例与端点身份。
