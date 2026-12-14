@@ -219,7 +219,7 @@
 </ul>
 <h2 id="运行与访问"><a class="header" href="#运行与访问">运行与访问</a></h2>
 <p>running 状态下，Agent 向 Manager 发布当前 Pod 身份、访问目标和 Endpoint；Gateway 在每次连接前复核 Gitea 权限并取得短期票据。用户活动更新最后活动时间，用于自动停止；组件心跳和后台状态检查不计为用户活动。</p>
-<p>Kata Runtime 检测到活动 VHCI 后，用户可以通过已认证的 SSH 会话注册多个 <code>usbip.&lt;来源名&gt;:3240</code> 入口，并按来源和总线 ID 显式附加设备。来源名在当前 Codespace 内唯一，使不同服务端的相同总线 ID 可以分别选择。关闭一个来源只结束该来源等待中和活动中的 USB/IP 连接；关闭 SSH 会话释放该会话的所有转发，停止 Runtime 则统一回收其监听和连接。一个 Codespace 内的进程共享已接入设备。设备服务暂时不可用、设备移除或 SSH 断线只结束对应访问，不会把 <code>running</code> 改为 <code>failed</code>。重新连接后按当前来源和总线 ID 再次附加，避免自动恢复时意外接入另一台物理设备。</p>
+<p>SSH 反向转发由发起请求的 SSH 会话管理。取消监听时，已建立的连接可以继续传输；断开会话时，Gateway 释放该会话的全部转发。这样同一工作区内的其他会话可以独立使用端口。</p>
 <p>Runtime 信息是可重建的展示数据。暂时失联会让访问入口显示不可用，但不会把 running 推测为 stopped 或 failed。当前操作可能已经是 stop，而 Runtime 信息仍通过运行实例版本指向 stop 前的 create 或 resume；只有 stop 完成后才清除该身份。</p>
 <h3 id="实现验收点-2"><a class="header" href="#实现验收点-2">实现验收点</a></h3>
 <ul>
@@ -229,13 +229,11 @@
 <li>Runtime 信息过期不改变主状态。</li>
 <li>生命周期操作版本变化不会让旧 Runtime 获得新实例身份。</li>
 <li>Web IDE 初始化或启动提交失败时，访问目标保留 SSH 和 SFTP，Codespace 保持 running；Endpoint 发布后编辑器暂时退出时，原入口保持不变并在提供方重启成功后恢复连接。</li>
-<li>USB/IP 连接失败或设备移除只影响当前转发；Runtime 和其他访问方式保持 <code>running</code>。</li>
-<li>不同 USB/IP 来源可以使用相同总线 ID；关闭一个来源保留其他来源的设备连接，停止 Runtime 后全部监听和连接释放。</li>
-<li>关闭 USB/IP 来源只清理该来源的监听和连接；SSH 断线清理该会话持有的转发，Runtime 停止清理整个工作区的转发。来源取消确认后可重新注册，旧监听的清理不会影响新来源。</li>
+<li>取消反向监听后，已建立的连接仍可收发数据；断开 SSH 会话只释放该会话的转发。</li>
 </ul>
 <h2 id="停止恢复与自动停止"><a class="header" href="#停止恢复与自动停止">停止、恢复与自动停止</a></h2>
 <p>stop 定向到已分配的 Manager。Manager 撤销路由和运行期凭据、停止 Runtime Pod 并保留 CR/PVC，确认完成后 Gitea 进入 stopped。resume 复用 CR、PVC 和已确定的环境配置，保持外部访问别名，创建具有新 Pod UID、Agent 身份和访问目标版本的 Pod。</p>
-<p>Agent 在停止主 Dev Container 前关闭 USB/IP 监听器和设备连接。Manager 撤销路由可能更早结束 SSH 会话，因此 <code>stop</code> 脚本按设备可能已经离线的情况完成收尾；这与其他用户访问采用同一撤销时序。恢复重新发现当前来宾的 VHCI 能力并准备标准设备挂载，用户随后建立新的 SSH 转发和显式附加。远端总线 ID 只对应当前 SSH 转发入口，设备连接不会被带入下一次恢复；关闭监听器的确认完成后才会释放重新建立入口所需的资源。</p>
+<p>停止时，Agent 在模板 <code>stop</code> 命令结束后撤销访问目标，关闭工作区内的监听和连接，再停止容器。恢复会启动新的 Runtime，用户通过新的 SSH 会话建立转发，使每次访问都使用当前授权。</p>
 <p>集群维护时，Manager 管理员可以直接停止单个 Runtime。该操作使用当前 Runtime UID 和 Pod UID 核对目标，随后复用同一停止流程并保留 PVC；Gitea 通过已有资源清单观察到 stopped，不会产生一条与用户 stop 并行的生命周期操作。采用本地维护入口的原因是它服务于集群维护，而用户可见状态仍由 Gitea 的单一状态机维护。</p>
 <p>首次创建由 init 后进入 start。恢复时，Agent 先在宿主工作区重新执行 <code>initializeCommand</code>，成功后再启动原有容器并执行 <code>postStartCommand</code>；<code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 只在首次创建执行。宿主初始化先于容器启动，是因为它可能准备 Compose 文件、凭据或本地挂载，失败时保持环境停止可以避免启动一套缺少前置条件的容器。环境标签使用创建后不可修改的模板名称，仅用于首次调度；已有 Codespace 使用创建时保存的运行配置，后续更新或删除模板不改变其已保存配置。自动停止通过普通 stop 操作实现，因此具有相同版本、清理和恢复行为。</p>
 <p>环境模板生命周期脚本在每次受控启动和停止中使用同一份快照。首次创建和恢复都在主容器启动前准备完整 CA 信任、本次授权环境文件及 systemd 公共服务配置，使镜像入口具备所需信任、systemd 服务首次启动时能读取本次授权；<code>EnvironmentFile</code> 用于服务进程，不修改 PID 1 自身的环境，具体规则见<a href="runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>和<a href="runtime-platform.html#%E6%8E%88%E6%9D%83%E7%8E%AF%E5%A2%83%E4%B8%8E%E5%B9%B3%E5%8F%B0%E5%91%BD%E4%BB%A4">授权环境与平台命令</a>。容器启动后共用主容器准备流程，完成远程用户的凭据权限、设备环境、平台命令和 Git 配置，再执行模板 <code>start</code>，使脚本能够使用本次授权、Git 访问和已分配设备；脚本成功后继续标准 Dev Container 生命周期并发布访问入口。</p>
@@ -247,7 +245,7 @@
 <h3 id="实现验收点-3"><a class="header" href="#实现验收点-3">实现验收点</a></h3>
 <ul>
 <li>stop 后持久数据保留，Runtime Pod、路由和运行期 Token 消失。</li>
-<li>stop 脚本可以处理设备已离线的情况；监听器和连接在容器停止前关闭，resume 后通过新 SSH 会话显式附加设备。</li>
+<li>Agent 在容器停止前释放工作区的监听和连接，恢复后的 SSH 会话可以重新绑定同一端口。</li>
 <li>resume 不重新克隆仓库；它重新执行宿主 <code>initializeCommand</code> 和容器 <code>postStartCommand</code>，不重放一次性创建命令。</li>
 <li><code>initializeCommand</code> 失败时容器保持停止，恢复操作返回明确错误。</li>
 <li>主容器 CA 准备失败时该容器保持停止；PID 1、系统服务和模板 <code>start</code> 启动时已具备完整信任。</li>

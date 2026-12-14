@@ -1158,7 +1158,7 @@ mdbook build
 <tr><td>Manager</td><td>站点接入、资源控制器、操作协调和状态报告</td></tr>
 <tr><td>Kubernetes</td><td>调度、命名空间、配额、持久卷、工作负载和 Leader Lease</td></tr>
 <tr><td>Codespace Agent</td><td>Runtime Pod 的 PID 1，管理专属 Docker、Dev Container 和访问流</td></tr>
-<tr><td>Gateway</td><td>HTTP/WebSocket、SSH、SFTP 和回环端口转发入口</td></tr>
+<tr><td>Gateway</td><td>HTTP/WebSocket、SSH、SFTP 和 SSH 端口转发入口</td></tr>
 <tr><td>Image Mirror</td><td>按允许列表提供可共享的 OCI 镜像和 Feature 拉取缓存</td></tr>
 <tr><td>Build Cache</td><td>按站点和用户隔离的构建结果与 Feature 成品缓存</td></tr>
 <tr><td>codespace-proto-go</td><td>Gitea 与 Manager 共享的公共业务协议</td></tr>
@@ -1380,7 +1380,7 @@ mdbook build
 <p>Native 用于需要 Kubernetes Device Plugin 资源的开发环境。模板按扩展资源名和正整数数量声明设备，Manager 将相同数量写入 Runtime Pod 的 requests 与 limits，由 kubelet 分配设备。模板还可以标记某项资源满足标准 Dev Container 的 <code>hostRequirements.gpu</code>。运维人员需要验证节点默认 CRI 能在非特权 Runtime Pod 中启动 rootful dockerd 和子容器，因为 Native 的运行能力直接来自节点配置。</p>
 <p>模板分别声明资源申请与设备传递方式。使用节点 CDI 定义时，可以通过 Runtime 分配环境变量中的设备 ID 或完整 CDI 名称选择，也可以通过 Runtime 已获得的设备节点匹配。节点匹配要求每个用于识别的节点只对应一个 CDI 设备；匹配有歧义时明确失败，由管理员改用分配环境变量或手动映射。共享设备插件可能把多个资源份额分配到同一物理设备，因此申请数量与 CDI 设备数量分别表达资源份额和物理设备，不要求相等。</p>
 <p>手动映射可以独立于节点 CDI 使用：设备来源是 Runtime 中已有的设备节点或设备目录；挂载来源可选择 Runtime 路径，或管理员显式授权的节点路径。节点路径先挂载到 Runtime 的独立目录，再传给主 Dev Container，使驱动文件等补充内容不会覆盖 Runtime 自身的系统目录。节点路径授权属于管理员对模板的信任范围，与 kubelet 的设备分配分别管理。字段和预填建议见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#choose-a-workspace-runtime">Helm 指南</a>。</p>
-<p>Agent 在创建和恢复时整理当前设备分配，将选中的 CDI 配置及手动映射合并为内部 Docker 使用的一个稳定 CDI 入口。来自节点 CDI 的设备和绑定挂载按 Runtime 中实际可见的路径转换；所需 hook 及其运行依赖也必须在 Runtime 中可用。稳定入口让已有 Dev Container 在恢复后使用新分配，设备准备错误通过当前操作上报；停止和删除使用已有运行状态清理资源。</p>
+<p>Manager 在保存模板时检查手动映射，Agent 在展开设备目录和 CDI 配置后检查实际目标，避免挂载遮住平台命令、通信目录或 TUN 设备。创建和恢复时，Agent 将当前分配的 CDI 配置及手动映射合并为内部 Docker 使用的一个稳定 CDI 入口。来自节点 CDI 的设备和绑定挂载按 Runtime 中实际可见的路径转换；所需 hook 及其运行依赖也必须在 Runtime 中可用。稳定入口让已有 Dev Container 在恢复后使用新分配，设备准备错误通过当前操作上报；停止和删除使用已有运行状态清理资源。</p>
 <p>CDI 环境修改作用于容器初始进程。Agent 另将已选 CDI 规格和模板声明的设备环境加入远程环境，使标准生命周期、模板脚本、SSH 与 Web IDE 的 Docker Exec 取得相同分配。恢复时先重新探测基础环境，再应用当前设备环境，清除旧分配不再提供的变量。平台设备只注入主 Dev Container，Compose 辅助服务按仓库配置运行。</p>
 <p>CDI 和模板中的数字附加组同时作用于容器初始进程与远程用户的命令，恢复时刷新平台管理的组成员关系，使普通用户仍能访问重新分配的设备。管理员按实际设备权限填写 GID，并使用容器内已有的用户名或 UID 作为 <code>remoteUser</code>；显式的 <code>user:group</code> 会使 Docker exec 忽略附加组，因此需要附加组时返回配置错误。</p>
 <p>标记为 GPU 的设备资源成为平台设备申请来源：<code>runArgs</code>、Compose <code>gpus</code> 和设备预留中语义为“全部 GPU”的写法统一指向已分配设备；另选数量或 ID 的请求明确失败。设备配置保护平台通信路径与环境变量，使设备访问和平台凭据各自保持明确范围。</p>
@@ -1397,23 +1397,13 @@ mdbook build
 <li>Dockerfile 与 Compose 主服务获得相同平台设备配置，辅助服务保留仓库声明。</li>
 <li>GPU 标记满足标准要求并统一“全部 GPU”写法；其他数量或 ID 选择明确失败，未标记时沿用标准 Docker 能力检查。</li>
 </ul>
-<h3 id="kata-usb-设备"><a class="header" href="#kata-usb-设备">Kata USB 设备</a></h3>
-<p>Agent 在 Kata Runtime 中发现活动的 <code>vhci_hcd</code> 控制器时启用 USB/IP，并使用平台镜像中的标准客户端。用户通过已有 SSH 身份建立 <code>-R usbip.&lt;来源名&gt;:3240:&lt;服务端&gt;:&lt;端口&gt;</code>，SSH 客户端访问实际服务端。Agent 将每个逻辑来源绑定到独立回环随机端口，使 USB/IP 与 Dev Container 的普通端口分离。来源命名、CLI 和转发协议见 <a href="codespace/rpc-spec.html#%E7%BB%84%E4%BB%B6%E4%B8%8E-agent">组件与 Agent</a>，用户操作见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/docs/usbip.md">USB 连接指南</a>。</p>
-<p>创建和恢复按当前能力准备平台 USB CLI。VS Code 与 DSH 的集成按能力显示各自的 USB 管理入口，通过 CLI JSON 查询和修改设备。能力查询失败只影响 USB 界面；转发断开后仍可查询和解绑已导入设备。操作错误保留已有列表，超时后查询实际状态，由用户决定是否重试，避免重复执行结果未知的设备操作。</p>
-<p>Agent 显式挂载来宾 devtmpfs，再将其非递归映射到主 Dev Container 的标准 <code>/dev</code>，让设备节点随内核热插拔直接出现。外层 Pod 的 <code>/dev</code> 通常是独立 tmpfs，不能替代来宾设备树。主容器分别保留 <code>/dev/pts</code>、<code>/dev/shm</code> 和 <code>/dev/mqueue</code>，共享 IPC 与共享内存设置继续采用 Docker 语义。最终创建请求追加原始 USB、USB 串口、CDC ACM、I²C、SPI、USB miscellaneous（含 USBTMC）的字符设备规则，以及处理 eudev netlink 事件所需的 <code>NET_ADMIN</code>。HIDRAW 和 GPIO 的主设备号由来宾内核动态分配，因此创建容器时从已注册的字符设备中发现并追加规则；驱动需在创建前加载，已有容器保留创建时的规则。块设备访问与文件系统挂载采用开发配置显式声明的权限，具体准备步骤见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#enable-kata-usbip">Helm USB/IP 指南</a>。<code>/dev</code> 或 <code>/dev/pts</code> 存在冲突挂载时明确失败，因为两个来源无法同时定义设备树。</p>
-<p><code>/dev/mqueue</code> 在容器 PID 1 启动后、生命周期脚本之前完成挂载。设备准备失败时停止本次已恢复的容器；设备树挂载随 Agent 进程存在，单次操作取消后仍可供后续操作使用。Dev Container 自己启动 udev/eudev 并维护规则、组和非 root 权限，来宾内核提供设备类驱动，平台负责标准设备路径和事件可达性。</p>
-<p>同一 Codespace 的进程共享附加设备。每个来源有独立监听身份，取消来源只关闭其待接受连接和设备流；SSH 会话结束回收该会话的全部转发，Runtime 停止或主容器更换回收全部连接。重新连接后按当前来源和 bus ID 再次附加，逐设备解绑使用 VHCI 端口。</p>
-<p>Kata 虚拟机是宿主机与工作区之间的隔离边界；Agent、主 Dev Container 和嵌套 Docker 共享来宾设备视图。所选 handler 的 <code>privileged_without_host_devices=true</code> 将来宾能力与 Kubernetes 节点设备分开。默认设备规则只限定默认访问，仓库显式扩大的权限按来宾内同一信任范围处理。SSH、Manager 票据和 Agent mTLS 承担跨组件授权，本地 Agent socket 属于工作区信任接口。设备服务端和来宾驱动仍需独立的安全审查，因为 SSH 认证不能消除恶意设备或驱动漏洞。</p>
+<h3 id="容器网络实验"><a class="header" href="#容器网络实验">容器网络实验</a></h3>
+<p>主 Dev Container 在自己的网络命名空间内进行网络实验。TUN/TAP 使用字符设备 <code>/dev/net/tun</code>，veth 和网桥使用各自的内核网络功能。Sysbox 和 Native 从节点挂载 TUN 字符设备，Kata 使用来宾内核提供的设备。Agent 在启动 Docker 前打开字符设备 <code>10:200</code> 并查询 TUN/TAP 支持情况。veth、网桥和具名网络命名空间需要在目标环境中分别验证。</p>
+<p>Docker 为主容器添加 <code>NET_ADMIN</code>、<code>NET_RAW</code> 和 <code>SYS_ADMIN</code>，以支持网络配置、原始套接字和具名网络命名空间所需的挂载。默认的 Docker AppArmor 配置会阻止该挂载，因此主容器默认使用 <code>apparmor=unconfined</code>；仓库指定的 AppArmor 配置优先。外层 Runtime 负责工作区隔离，节点与 CNI 负责执行网络访问策略。</p>
 <h4 id="实现验收点-66"><a class="header" href="#实现验收点-66">实现验收点</a></h4>
 <ul>
-<li>活动 VHCI 自动启用 USB/IP；创建、恢复和插件初始化均按当前能力准备命令与界面，USB 查询失败时端口管理仍可用。</li>
-<li>USB 命令和插件共用真实状态；隧道断开后仍可查询和解绑，操作超时后的刷新只查询状态。</li>
-<li>主 Dev Container 使用来宾 devtmpfs，附加、移除事件可被 udev/eudev 处理，非 root 设备权限符合开发镜像规则。</li>
-<li>创建容器时追加受支持的固定字符设备规则及已注册的 HIDRAW、GPIO 主设备号；设备访问同时满足内核驱动和开发配置声明的权限。</li>
-<li>Dockerfile 与 Compose 主服务得到相同挂载和设备规则；PTY、共享内存、消息队列和仓库其他运行设置正常，辅助服务保留原配置。</li>
-<li>操作取消保留 Agent 设备挂载，恢复准备失败停止刚启动的容器，Agent 退出释放挂载。</li>
-<li>多来源、同名 bus ID、取消与重连都有明确归属；关闭一个来源保留其他来源，主容器更换回收全部监听。</li>
-<li>实际 Kata handler 采用来宾隔离并启用 <code>privileged_without_host_devices=true</code>，工作区得到来宾设备而非隐式注入的节点设备。</li>
+<li>三种运行方式下，主容器均能访问字符设备 <code>10:200</code>，具备权限的用户可以在创建和恢复后建立 TUN/TAP 与具名网络命名空间。</li>
+<li>Dockerfile 和 Compose 主服务使用相同的 TUN 配置，与目标路径冲突的挂载在创建时报告错误；辅助服务沿用仓库配置。</li>
 </ul>
 <h3 id="授权环境与平台命令"><a class="header" href="#授权环境与平台命令">授权环境与平台命令</a></h3>
 <p>启用 Gitea CLI 时，Agent 把平台镜像中与 Runtime 架构一致、已校验的程序只读挂载到主 Dev Container，在创建和恢复的运行时准备阶段安装命令入口和 Bash、Zsh、Fish 补全。入口读取当前授权文件后执行 CLI。站点地址和更新提示设置在容器创建时注入，Token 与用户 Secret 由本次授权文件和命令环境提供，使授权变化、CLI 更新与项目镜像构建缓存分离。</p>
@@ -1508,7 +1498,7 @@ mdbook build
 <h2 id="gateway-与访问"><a class="header" href="#gateway-与访问">Gateway 与访问</a></h2>
 <p>Gateway 提供 HTTP/WebSocket、SSH 和 SFTP 入口。Manager 使用 Codespace CR UID 生成域名与 SSH 用户名中的外部别名，并向 Gitea 上报 HTTP URL、SSH URI 和工作目录；Gitea 根据这些信息生成认证入口与编辑器链接，职责见<a href="codespace/rpc-spec.html#gitea-%E6%8E%A7%E5%88%B6%E9%9D%A2">控制面协议</a>。Gateway 从路由快照将别名解析为 Site UID 与数字 Codespace ID，按请求校验访问权限，新建到 Agent 的数据流时取得短期票据并通过 mTLS 直连。这样地址映射与实际资源由同一平台维护，Manager 不转发用户数据。</p>
 <p>HTTP 与 SSH 服务启动前初始化同一份路由存储。Open Token 兑换、浏览器会话、公开 Endpoint 和 SSH 连接均核对当前路由的站点 UID。HTTP 成功授权缓存 30 秒，并合并同一授权的并发查询。共享查询具有独立的 10 秒预算，每个请求可以取消自己的等待；因此浏览器取消一个资源请求时，其他正在等待同一次授权的请求仍能取得结果。明确拒绝会清除同一目标和身份的已缓存授权。查询暂时失败时，等待者收到错误，已有授权仍按原期限到期。允许结果、并发查询、用户身份与连接限制都包含站点 UID，因为不同 Gitea 实例可能分配相同数字用户或仓库 ID。</p>
-<p>运行中的 HTTP 与 SSH 连接通过定期授权复核收敛权限变化。明确拒绝会结束对应访问；查询暂时失败则记录诊断并在下一周期重试，避免控制面短暂故障中断 Shell、WebSocket 或 USB/IP 连接。新的访问仍需成功授权；需要实时授权或签票而服务暂时不可用时，HTTP 返回 <code>503</code>，SSH 本次认证失败但不计为错误密钥。站点或 Pod 身份失效、运行许可到期和用户主动关闭分别按各自生命周期结束连接，因此保留已有连接不等于延长 Gateway 的运行许可。</p>
+<p>运行中的 HTTP 与 SSH 连接通过定期授权复核收敛权限变化。明确拒绝会结束对应访问；查询暂时失败则记录诊断并在下一周期重试，避免控制面短暂故障中断 Shell、WebSocket 或 SSH 转发连接。新的访问仍需成功授权；需要实时授权或签票而服务暂时不可用时，HTTP 返回 <code>503</code>，SSH 本次认证失败但不计为错误密钥。站点或 Pod 身份失效、运行许可到期和用户主动关闭分别按各自生命周期结束连接，因此保留已有连接不等于延长 Gateway 的运行许可。</p>
 <p>Gateway 按端点子域名选择 HTTP 路由。<code>/.gitea-codespace/open</code> 用于登录兑换，<code>/.gitea-codespace/ports/</code> 前缀和 <code>/.gitea-codespace/port-session</code> 用于打开转发端口。其余路径交给当前应用，保留原始编码、重复斜杠和末尾斜杠，因为这些字符可能参与路由匹配。找不到当前端点时返回 <code>404</code>，登录兑换成功后回到同源应用路径或根路径。</p>
 <p>浏览器打开入口后取得由 Gateway 组件独立的 32 字节会话密钥认证加密的 Cookie。所有副本挂载同一组件密钥，因此任意副本都能校验会话的站点、用户、Codespace 和端点，并在本进程建立连接计数。Workspace 请求通过授权与路由校验后续期 Cookie；活动的 WebSocket、SSE 等请求保持会话，最后一个请求结束后开始计算空闲时间。旧 Cookie 超过签发期限时，Gateway 根据本地状态或 Manager 汇总的活动确认 Workspace 会话仍然有效，再接受请求并续期，使持续使用工作区的用户能够继续发起新请求。</p>
 <p>应用端口会话保持固定有效期，并按自身请求记录空闲状态；应用端口流量不延长 Workspace 会话，因为访问转发服务与使用编辑器是不同的活动。并发与连接上限继续按副本计算，用于保护单个进程资源，而不作为站点配额。</p>
@@ -1520,12 +1510,12 @@ mdbook build
 <p>Manager 按当前路由筛选活动，完整校验后一次更新实例连接数和工作区浏览器会话。两者来自同一份报告，但用途不同：自动停止依据实例是否有活动连接，浏览器续期则核对具体会话的身份与最后活动时间。这样，报告中某一项无效时，两种判断仍使用上一份有效数据。</p>
 <p>Manager 按组件 UID、站点的 Gateway UID 和实例的站点 UID 查找路由候选，只向已验证的站点发布归属、Pod 和访问目标均有效的实例。签发票据前实时核对站点、实例、Pod UID 和目标版本，避免旧快照向已停止或已替换的目标授权。</p>
 <p>Gitea 的 <code>CheckManager</code> 短暂超时、不可用或限流时，已验证且配置未变的站点进入 <code>Unknown</code>。Manager 在临时失败后等待 5 秒再检查，路由保留期从首次转入 <code>Unknown</code> 起最多 60 秒，重试和 Leader 切换沿用原期限。只有当前控制流先前已发布、现在仍完全相同的路由可以保留，避免一次超时切断整站连接。新调度和实时授权等待验证恢复。站点禁用、删除、身份冲突或实例停止、Pod 更换时，Manager 立即撤回受影响的路由。</p>
-<p>Gateway SSH 主机密钥由 Manager 生成，私钥保存在 Kubernetes Secret 中。轮换时 Manager 更新当前组件拥有的 Secret，凭据资源版本随 Pod 模板变化并触发 Gateway 滚动更新，再发布新的公钥指纹。会话密钥保持稳定，使已有浏览器会话在主机密钥轮换后仍可验证。使用固定 Secret 名称可以让 Deployment 始终引用当前组件的密钥，组件 UID 与所有者关系则防止同名重建后继承旧密钥。Agent 提供 Shell、命令、SFTP、HTTP Endpoint 和回环端口转发；Dev Container 通过本地 Unix socket 管理 Endpoint。</p>
+<p>Gateway SSH 主机密钥由 Manager 生成，私钥保存在 Kubernetes Secret 中。轮换时 Manager 更新当前组件拥有的 Secret，凭据资源版本随 Pod 模板变化并触发 Gateway 滚动更新，再发布新的公钥指纹。会话密钥保持稳定，使已有浏览器会话在主机密钥轮换后仍可验证。使用固定 Secret 名称可以让 Deployment 始终引用当前组件的密钥，组件 UID 与所有者关系则防止同名重建后继承旧密钥。Agent 提供 Shell、命令、SFTP、HTTP Endpoint 和 SSH 端口转发；Dev Container 通过本地 Unix socket 管理 Endpoint。</p>
 <p>SSH Shell 请求启动远程用户在容器账户数据库中配置的登录 Shell。PTY 由客户端单独申请：普通终端带 PTY，<code>ssh -T</code> 和 VS Code Remote-SSH 的初始化阶段则可以不带 PTY，并把脚本从标准输入发送给登录 Shell。SSH 命令请求继续使用同一个登录 Shell 的 <code>-c</code> 语义执行明确命令。保留两种请求的区别，可以让非交互初始化、交互终端和直接命令都使用相同用户环境，同时避免把空命令解释为另一种操作。</p>
-<p>SSH 命令正常退出时先有界排空输出再发送退出状态；断连时同时关闭 RPC 与本地管道，释放被慢客户端阻塞的读取和写入，重复关闭保持幂等。TCP 两个方向分别关闭：客户端 EOF 只关闭目标的写入方向，目标 EOF 只关闭 SSH channel 的发送方向。两个方向均结束后释放连接；错误或取消则结束当前 channel。一个 channel 的结束不影响同一 SSH 连接上的其他 channel，因此端口转发与 Shell 可以独立使用。</p>
-<p>Agent 使用 CNI <code>pkg/ns</code> 在授权容器的实际网络命名空间创建 TCP socket：SSH 本地转发连接主 Dev Container，HTTP Endpoint 连接端点所属容器，普通 SSH 远程转发在主容器内监听。每次查询当前 Docker PID 并打开命名空间句柄，避免容器重建后继续使用旧进程。拨号和监听完成后立即离开命名空间，后续数据读写共用同一 TCP 转发实现。这样每条 TCP 连接只需要 socket 和 Access 流，连接复用继续由 Gateway 的标准 HTTP Transport 负责。</p>
-<p>网络命名空间只改变 socket 的网络归属。socket 由 Agent 的进程凭据与 cgroup 创建，并不以 Dev Container 的 <code>remoteUser</code> 运行；这是平台代理行为，Runtime Pod 仍是整体资源计量与限制边界。Shell、命令和 SFTP 则通过 Docker exec 使用容器的用户、工作目录和远程环境，因为这些操作依赖容器文件系统与账户权限。IPv4 与 IPv6 回环拨号在同一个命名空间锁定线程中依次尝试字面量地址，防止并行拨号的 goroutine 离开目标网络。</p>
-<p>SSH 远程转发使用 OpenSSH 标准请求与 channel。普通 <code>-R</code> 默认 localhost，支持 IPv4、IPv6、通配地址和端口零；绑定失败直接返回错误，容器共享网络时按其实际网络命名空间执行。<code>usbip.&lt;来源名&gt;:3240</code> 则创建 Agent 回环随机端口上的 USB/IP 来源。这一区分让普通转发具有用户预期的容器内行为，同时把内核 USB/IP 客户端的入口留在 Agent。</p>
+<p>SSH 命令退出后，Gateway 在限定时间内转发剩余输出，再发送退出状态。断连时关闭 RPC 与本地管道，解除阻塞的读写。TCP 的两个方向可以独立结束：客户端发送 EOF 后仍能读取目标返回的数据，目标发送 EOF 后客户端也能继续写入。单条通道结束不影响同一 SSH 连接上的其他通道。</p>
+<p>Agent 每次建立 TCP 连接或监听时，都通过 Docker 查询当前容器的 PID，进入对应的网络命名空间创建套接字。SSH 本地转发和远程监听使用主容器，HTTP Endpoint 使用端点所属容器。套接字建立后仍属于原来的网络命名空间，Agent 可以立即退出该命名空间。连接回环服务时，在同一锁定的系统线程上依次尝试 <code>127.0.0.1</code> 和 <code>::1</code>，避免并行拨号在 Agent 自身的网络中建立连接。</p>
+<p>网络命名空间决定套接字访问哪套网络，进程凭据和 cgroup 仍属于 Agent，因此转发流量和资源计入 Runtime Pod。Shell、命令和 SFTP 依赖容器文件系统和账户权限，通过 Docker exec 使用容器的远程用户、工作目录和环境变量。</p>
+<p>OpenSSH 的 <code>-R</code> 默认请求 <code>localhost</code>，也可以显式绑定 IPv4、IPv6 或通配地址。空绑定地址与 <code>*</code> 表示所有可用接口，端口零由内核分配。Gateway 分开处理监听控制消息和数据连接，避免申请访问票据或等待 Agent 确认时阻塞取消监听。取消开始后，Gateway 关闭新到达的连接，只等待已发起的 SSH 通道打开操作结束。</p>
 <p>HTTP 继续由 Go <code>httputil.ReverseProxy</code> 转发，每个有效 Endpoint 复用长期存在的 <code>http.Transport</code>，由标准库管理 HTTP keep-alive 和符合条件的重试。Gateway 到同一 Agent 的 HTTP、WebSocket 与 SSH 数据流共享 mTLS HTTP/2 客户端，每个目标连接占用独立 Access 流。上游 TCP 的 EOF 通过内部协议及时传回，让 HTTP Transport 淘汰失效连接；下一次请求可以创建新的目标连接，而其他正在传输的流保持不变。</p>
 <p>建立预算覆盖票据、RPC 和对应能力的建立操作，包括网络命名空间查询与 TCP Dial，或 Shell/SFTP 的 exec，最多等待 15 秒。连接成功后移除建立计时器，HTTP 响应头和响应体按应用的处理时长等待，由请求取消、连接关闭或运行身份失效结束相应访问；这样长轮询、SSE、WebSocket 和 SSH 都能保留自身的通信周期。Runtime 停止或执行目标替换时，同时取消尚未完成的拨号和现有 TCP 数据流。Provider 尚未监听时，本次实际连接失败并由 Gateway 返回临时错误，之后的访问独立尝试连接。这使 Provider 的启动速度与 Codespace 的运行状态保持明确分工。</p>
 <p>每个 Gateway 组件都有同名 ClusterIP Service：<code>80/http</code> 转发到 Gateway 的 HTTP 进程，<code>22/ssh</code> 转发到 SSH 进程。这个 Service 是应用访问与 Kubernetes 网络的稳定边界，多个 Gitea 站点可以共享一个 Gateway，而站点身份、授权和连接限制仍在 Gateway 内分别处理。</p>
@@ -1542,15 +1532,15 @@ mdbook build
 <li>SSH 主机私钥只存在于对应 Secret。</li>
 <li>单个实例不可用不影响其他实例的路由，Pod 被替换或目标失效后不能获得访问票据。</li>
 <li>Gateway 快照只读取绑定到自身的站点和实例，站点数量增长不会扩大为全量 Runtime 扫描。</li>
-<li>SSH 正常退出保留输出和退出码；任一方向半关闭后反向仍可传输，关闭一个转发 channel 不影响其他 channel。</li>
+<li>SSH 正常退出保留输出和退出码；任一方向半关闭后反向仍可传输，关闭一条转发通道不影响其他通道。</li>
 <li>连续 HTTP 请求复用目标 TCP 连接；上游关闭空闲连接后，后续请求可以重新建立连接。</li>
 <li>建立失败在预算内释放连接资源；请求取消和 Pod 移除会解除被阻塞的本地管道与 RPC。</li>
 <li>SSH Shell 在有无 PTY 时都使用远程用户的登录 Shell；无 PTY Shell 能从标准输入执行脚本，命令请求只执行明确的非空命令。</li>
 <li>每张票据只绑定一种访问能力。</li>
 <li>本地端口转发只访问当前主 Dev Container 的回环地址；HTTP Endpoint 使用各自容器的网络命名空间，支持 IPv4-only 和 IPv6-only 服务。</li>
 <li>Agent 与目标容器的同名回环端口相互独立，拨号只命中授权目标；Runtime 停止或执行目标替换会取消拨号并结束 TCP 连接。</li>
-<li>普通远程转发在主 Dev Container 内监听，端口零返回实际端口；<code>forwarded-tcpip</code> 使用原请求的绑定地址和实际端口，OpenSSH 能匹配对应转发。USB/IP 特殊绑定在 Agent 回环随机端口监听，并保留来源名及逻辑端口 3240 作为 SSH channel 的地址。</li>
-<li>每个反向 TCP 连接使用独立 Access 流和 SSH channel，复用 Gateway 到 Agent 的 mTLS HTTP/2 连接。取消普通监听后已建立的 channel 继续传输；取消 USB/IP 来源会结束其设备流。取消成功回复前完成新连接接受和 channel 打开的交接；监听控制流失败结束所属 SSH 连接，单个数据 channel 的失败不关闭其他转发。</li>
+<li>远程转发在主 Dev Container 内监听，端口零返回实际端口；<code>forwarded-tcpip</code> 使用原请求的绑定地址和实际端口，OpenSSH 能匹配对应转发。</li>
+<li>每个反向 TCP 连接拥有独立的 Access 流和 SSH 通道。申请数据连接时可以取消监听，确认取消后只保留已建立的通道。监听控制流异常中断时关闭所属 SSH 连接。</li>
 <li>Pod、Agent 身份或地址变化后释放旧客户端和活动流；端点移除或可见性变化结束对应 HTTP 访问。展示信息与端点列表更新保留未改变目标的连接，新的票据仍绑定当前目标版本。</li>
 <li>同名 Service 始终只提供 <code>80/http</code> 与 <code>22/ssh</code>，切换发布方式不会重建 Gateway Deployment。</li>
 <li>一个副本签发的浏览器会话可以由同组件的其他副本验证，并继续校验站点、用户、实例与端点身份。</li>
@@ -1686,7 +1676,7 @@ mdbook build
 </ul>
 <h2 id="运行与访问"><a class="header" href="#运行与访问">运行与访问</a></h2>
 <p>running 状态下，Agent 向 Manager 发布当前 Pod 身份、访问目标和 Endpoint；Gateway 在每次连接前复核 Gitea 权限并取得短期票据。用户活动更新最后活动时间，用于自动停止；组件心跳和后台状态检查不计为用户活动。</p>
-<p>Kata Runtime 检测到活动 VHCI 后，用户可以通过已认证的 SSH 会话注册多个 <code>usbip.&lt;来源名&gt;:3240</code> 入口，并按来源和总线 ID 显式附加设备。来源名在当前 Codespace 内唯一，使不同服务端的相同总线 ID 可以分别选择。关闭一个来源只结束该来源等待中和活动中的 USB/IP 连接；关闭 SSH 会话释放该会话的所有转发，停止 Runtime 则统一回收其监听和连接。一个 Codespace 内的进程共享已接入设备。设备服务暂时不可用、设备移除或 SSH 断线只结束对应访问，不会把 <code>running</code> 改为 <code>failed</code>。重新连接后按当前来源和总线 ID 再次附加，避免自动恢复时意外接入另一台物理设备。</p>
+<p>SSH 反向转发由发起请求的 SSH 会话管理。取消监听时，已建立的连接可以继续传输；断开会话时，Gateway 释放该会话的全部转发。这样同一工作区内的其他会话可以独立使用端口。</p>
 <p>Runtime 信息是可重建的展示数据。暂时失联会让访问入口显示不可用，但不会把 running 推测为 stopped 或 failed。当前操作可能已经是 stop，而 Runtime 信息仍通过运行实例版本指向 stop 前的 create 或 resume；只有 stop 完成后才清除该身份。</p>
 <h3 id="实现验收点-79"><a class="header" href="#实现验收点-79">实现验收点</a></h3>
 <ul>
@@ -1696,13 +1686,11 @@ mdbook build
 <li>Runtime 信息过期不改变主状态。</li>
 <li>生命周期操作版本变化不会让旧 Runtime 获得新实例身份。</li>
 <li>Web IDE 初始化或启动提交失败时，访问目标保留 SSH 和 SFTP，Codespace 保持 running；Endpoint 发布后编辑器暂时退出时，原入口保持不变并在提供方重启成功后恢复连接。</li>
-<li>USB/IP 连接失败或设备移除只影响当前转发；Runtime 和其他访问方式保持 <code>running</code>。</li>
-<li>不同 USB/IP 来源可以使用相同总线 ID；关闭一个来源保留其他来源的设备连接，停止 Runtime 后全部监听和连接释放。</li>
-<li>关闭 USB/IP 来源只清理该来源的监听和连接；SSH 断线清理该会话持有的转发，Runtime 停止清理整个工作区的转发。来源取消确认后可重新注册，旧监听的清理不会影响新来源。</li>
+<li>取消反向监听后，已建立的连接仍可收发数据；断开 SSH 会话只释放该会话的转发。</li>
 </ul>
 <h2 id="停止恢复与自动停止"><a class="header" href="#停止恢复与自动停止">停止、恢复与自动停止</a></h2>
 <p>stop 定向到已分配的 Manager。Manager 撤销路由和运行期凭据、停止 Runtime Pod 并保留 CR/PVC，确认完成后 Gitea 进入 stopped。resume 复用 CR、PVC 和已确定的环境配置，保持外部访问别名，创建具有新 Pod UID、Agent 身份和访问目标版本的 Pod。</p>
-<p>Agent 在停止主 Dev Container 前关闭 USB/IP 监听器和设备连接。Manager 撤销路由可能更早结束 SSH 会话，因此 <code>stop</code> 脚本按设备可能已经离线的情况完成收尾；这与其他用户访问采用同一撤销时序。恢复重新发现当前来宾的 VHCI 能力并准备标准设备挂载，用户随后建立新的 SSH 转发和显式附加。远端总线 ID 只对应当前 SSH 转发入口，设备连接不会被带入下一次恢复；关闭监听器的确认完成后才会释放重新建立入口所需的资源。</p>
+<p>停止时，Agent 在模板 <code>stop</code> 命令结束后撤销访问目标，关闭工作区内的监听和连接，再停止容器。恢复会启动新的 Runtime，用户通过新的 SSH 会话建立转发，使每次访问都使用当前授权。</p>
 <p>集群维护时，Manager 管理员可以直接停止单个 Runtime。该操作使用当前 Runtime UID 和 Pod UID 核对目标，随后复用同一停止流程并保留 PVC；Gitea 通过已有资源清单观察到 stopped，不会产生一条与用户 stop 并行的生命周期操作。采用本地维护入口的原因是它服务于集群维护，而用户可见状态仍由 Gitea 的单一状态机维护。</p>
 <p>首次创建由 init 后进入 start。恢复时，Agent 先在宿主工作区重新执行 <code>initializeCommand</code>，成功后再启动原有容器并执行 <code>postStartCommand</code>；<code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 只在首次创建执行。宿主初始化先于容器启动，是因为它可能准备 Compose 文件、凭据或本地挂载，失败时保持环境停止可以避免启动一套缺少前置条件的容器。环境标签使用创建后不可修改的模板名称，仅用于首次调度；已有 Codespace 使用创建时保存的运行配置，后续更新或删除模板不改变其已保存配置。自动停止通过普通 stop 操作实现，因此具有相同版本、清理和恢复行为。</p>
 <p>环境模板生命周期脚本在每次受控启动和停止中使用同一份快照。首次创建和恢复都在主容器启动前准备完整 CA 信任、本次授权环境文件及 systemd 公共服务配置，使镜像入口具备所需信任、systemd 服务首次启动时能读取本次授权；<code>EnvironmentFile</code> 用于服务进程，不修改 PID 1 自身的环境，具体规则见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>和<a href="codespace/runtime-platform.html#%E6%8E%88%E6%9D%83%E7%8E%AF%E5%A2%83%E4%B8%8E%E5%B9%B3%E5%8F%B0%E5%91%BD%E4%BB%A4">授权环境与平台命令</a>。容器启动后共用主容器准备流程，完成远程用户的凭据权限、设备环境、平台命令和 Git 配置，再执行模板 <code>start</code>，使脚本能够使用本次授权、Git 访问和已分配设备；脚本成功后继续标准 Dev Container 生命周期并发布访问入口。</p>
@@ -1714,7 +1702,7 @@ mdbook build
 <h3 id="实现验收点-80"><a class="header" href="#实现验收点-80">实现验收点</a></h3>
 <ul>
 <li>stop 后持久数据保留，Runtime Pod、路由和运行期 Token 消失。</li>
-<li>stop 脚本可以处理设备已离线的情况；监听器和连接在容器停止前关闭，resume 后通过新 SSH 会话显式附加设备。</li>
+<li>Agent 在容器停止前释放工作区的监听和连接，恢复后的 SSH 会话可以重新绑定同一端口。</li>
 <li>resume 不重新克隆仓库；它重新执行宿主 <code>initializeCommand</code> 和容器 <code>postStartCommand</code>，不重放一次性创建命令。</li>
 <li><code>initializeCommand</code> 失败时容器保持停止，恢复操作返回明确错误。</li>
 <li>主容器 CA 准备失败时该容器保持停止；PID 1、系统服务和模板 <code>start</code> 启动时已具备完整信任。</li>
@@ -1859,9 +1847,8 @@ mdbook build
 <tr><td><code>ManagerService</code></td><td>Manager → Gitea</td><td><code>codespace-proto-go</code></td><td>Manager 身份、生命周期、运行材料、日志、状态和访问判定</td></tr>
 <tr><td><code>ComponentService</code></td><td>Gateway、Image Mirror、Build Cache → Manager</td><td>Codespace 内部</td><td>组件配置、访问授权、Agent 票据和两类缓存的维护许可</td></tr>
 <tr><td><code>AgentControlService</code></td><td>Agent ↔ Manager</td><td>Codespace 内部</td><td>Runtime 命令、结果、心跳和日志</td></tr>
-<tr><td><code>AgentAccessService</code></td><td>Gateway ↔ Agent</td><td>Codespace 内部</td><td>Shell、命令、SFTP、HTTP 和回环端口转发</td></tr>
+<tr><td><code>AgentAccessService</code></td><td>Gateway ↔ Agent</td><td>Codespace 内部</td><td>Shell、命令、SFTP、HTTP 和 SSH 端口转发</td></tr>
 <tr><td><code>RuntimeEndpointService</code></td><td>Dev Container → Agent</td><td>Codespace 内部</td><td>通过本地 Unix socket 管理 HTTP Endpoint</td></tr>
-<tr><td><code>RuntimeUSBIPService</code></td><td>Dev Container → Agent</td><td>Codespace 内部</td><td>通过本地 Unix socket 执行受限 USB/IP 客户端操作</td></tr>
 <tr><td><code>RuntimeEventService</code></td><td>Dev Container → Agent</td><td>Codespace 内部</td><td>通过本地 Unix socket 上报实例事件，由 Manager 限流并写入日志</td></tr>
 </tbody></table>
 </div>
@@ -1929,13 +1916,10 @@ mdbook build
 <p>Agent 资源报告只包含当次采集成功的指标，缺失项由 Manager 保留仍有效的既有观察。Manager 按来源和指标缓存这些临时数据，组合后才对 Gitea 上报完整统计，因此单项采集失败不会被误解为零使用量。</p>
 <p>块卷挂载前使用 <code>PrepareVolume</code> 请求确认。Manager 根据 mTLS 身份读取当前 CR、Pod 和 PVC，并校验操作许可；首次请求持久记录格式化已开始后返回成功，挂载后确认请求把状态更新为就绪。这个独立请求发生在工作区可写之前，使卷初始化也能获得持久化保护，Agent 仍只访问 Manager 服务。</p>
 <p>Gateway 使用按能力签发的短期票据访问 Shell、命令、SFTP、HTTP Endpoint 或回环端口。票据中的 <code>format_version</code> 标识签名内容格式，与 RPC 服务版本分别管理；签名覆盖期限、实例、Pod、目标版本和访问能力，Agent 按这些事实验证访问。Shell 与命令是两种独立能力，因为 SSH Shell 请求可以在没有 PTY 时通过标准输入接收脚本，而命令请求携带需要由登录 Shell 求值的明确内容。PTY 是这两种请求都可以附带的终端属性。Manager 按请求的能力签发票据，Agent 校验票据后执行相应操作。VS Code Remote-SSH 等客户端因此可以通过无 PTY Shell 执行初始化脚本。Dev Container 通过挂载的 Unix socket 管理 Endpoint，不需要访问 Manager 网络端口。</p>
-<p>远程转发复用同一票据模型，监听和接受连接使用两种独立能力。<code>ReverseTCPListen</code> 的目标是容器 TCP 绑定或 USB/IP 来源二选一；Agent 创建监听后返回 <code>reverse_tcp_ready.port</code>。普通绑定使用主容器网络命名空间，USB/IP 使用 Agent 回环随机端口。后续监听流报告连接 ID，Gateway 为每个连接建立独立 Access 流。监听 ID 和连接 ID 仅在当前 Runtime 内存中有效；全部待接受和已建立连接共享现有上限，未在 30 秒内领取的待接受连接释放。</p>
-<p><code>Access</code> 的 <code>accepted</code> 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 回环转发共用 TCP 消息语义：<code>stdin</code> 与 <code>stdout</code> 传输数据，<code>stdin_eof</code> 只结束向目标发送，<code>stdout_eof</code> 只表示目标停止发送，<code>exit_status</code> 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。</p>
-<p>Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再通过 Access 流转发数据。SSH 本地转发选择主容器，HTTP Endpoint 使用当前访问目标中保存的容器 ID，因此 Compose 辅助服务也能使用同一实现。普通反向监听复用同一套命名空间查询。每次创建 socket 都读取 Docker 的当前运行 PID，并打开对应的网络命名空间句柄；进入命名空间完成创建后即释放句柄，数据传输由 socket 保持原网络归属。</p>
-<p>正向拨号在锁定的系统线程上依次尝试字面量 <code>127.0.0.1</code> 和 <code>::1</code>，共用 15 秒期限。显式指定地址族是为了让 socket 创建始终发生在目标命名空间，避免域名解析和并行拨号创建的新 goroutine 使用 Agent 网络。正反向 TCP 共用流转发逻辑，单条 RPC 消息上限为 256 KiB，输出最多按 32 KiB 分块。请求取消、Runtime 停止或执行目标替换时，取消正在进行的拨号并关闭已建立连接；普通 Endpoint 列表更新保留其他有效数据流。</p>
-<p><code>RuntimeUSBIPService</code> 与 Endpoint 服务共用挂载到主 Dev Container 的 Agent Unix socket。创建和恢复时根据 Kata/VHCI 能力安装平台 CLI，插件据此显示功能。客户端提供 <code>sources</code>、<code>list [--source name]</code>、<code>attach &lt;bus-id&gt; [--source name]</code>、<code>status</code>、<code>detach &lt;port&gt;</code>。Agent 根据来源注册记录调用标准 <code>usbip --tcp-port &lt;分配端口&gt;</code>，容器内调用者只需选择来源。仅有一个来源时 attach 可以自动选择，多个来源时必须指定。list 对来源并行查询，最多四个命令同时执行，共用 30 秒总期限，单个来源失败保留其他结果。插件子进程期限为 35 秒；来源关闭会取消仍在执行的对应命令，已建立设备流的生命周期独立于短命令期限。</p>
-<p>内部响应携带来源名、监听 ID、实际端口及命令输出。CLI 的 sources/list/status JSON 为 <code>version: 1</code>、<code>sources</code> 和 <code>devices</code>，来源项包含 <code>name</code> 和可选 <code>error</code>，注册仅表示 SSH 入口存在。设备通过 <code>(source, busId)</code> 区分，包含 <code>description</code> 及可取得的 <code>vendorId</code>、<code>productId</code>。status 保留标准 usbip 输出中的远端地址和端口来匹配来源，并提供数值 VHCI <code>port</code> 和 <code>state</code>；零是有效端口，来源或远端记录缺失时对应字符串为空，仍可按 VHCI 端口解绑。无法识别的单来源列表输出记录为来源错误，status 格式错误明确失败，避免把解析失败显示为空列表。</p>
-<p><code>stop_listening</code> 停止新连接并关闭尚未领取的连接，Agent 完成后发送 <code>exit_status=0</code>；Gateway 等待已经发起的 SSH channel 打开完成后确认取消。普通 TCP 已建立连接保留到各自数据流结束，USB/IP 来源则同时关闭设备连接，使内核感知设备移除。SSH 连接断开会取消其所有数据流；Runtime 停止或主容器更换会统一回收监听和连接。监听控制流意外失败结束所属 SSH 连接，以便客户端明确发现转发失效。本地 Unix socket 与回环来源入口属于当前工作区信任接口，跨组件授权来自 SSH、Manager 票据和 Agent mTLS。</p>
+<p>远程转发复用同一票据模型，监听和接受连接分别授权。<code>ReverseTCPListen</code> 携带监听 ID、地址和端口。Agent 在主容器网络命名空间中绑定地址；端口为零时由内核分配，实际端口通过 <code>reverse_tcp_ready.port</code> 返回。监听流随后报告连接 ID，Gateway 为每个连接建立独立的 Access 流。监听 ID 和连接 ID 只在本次 Runtime 中有效。待领取和已建立的连接共享数量上限，待领取连接在 30 秒后自动释放。</p>
+<p><code>Access</code> 的 <code>accepted</code> 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 端口转发共用 TCP 消息语义：<code>stdin</code> 与 <code>stdout</code> 传输数据，<code>stdin_eof</code> 只结束向目标发送，<code>stdout_eof</code> 只表示目标停止发送，<code>exit_status</code> 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。</p>
+<p>SSH 本地转发连接主容器，HTTP Endpoint 连接端点所属容器。正反向 TCP 共用 Access 数据流，单条 RPC 消息上限为 256 KiB，输出按最多 32 KiB 分块。请求取消、Runtime 停止或执行目标替换时，Agent 取消正在建立的连接并关闭相关数据流。目标容器选择和网络命名空间的处理见 <a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>。</p>
+<p>收到 <code>stop_listening</code> 后，Agent 停止监听并关闭待领取的连接，然后发送 <code>exit_status=0</code>。Gateway 等待已发起的 SSH 通道打开操作结束，再向客户端确认取消。已建立的连接继续传输，直到各自的数据流结束。监听控制流意外中断时，Gateway 关闭所属 SSH 连接，使客户端能够发现转发失效。</p>
 <p>内部 Proto 生成到 <code>codespace/internal/rpc</code>，从 Go 包边界上阻止其他仓库依赖运行实现。需要跨越 Gitea 与 Manager 的业务类型由公共协议定义，内部协议直接引用这些类型，避免维护重复消息。</p>
 <h3 id="实现验收点-89"><a class="header" href="#实现验收点-89">实现验收点</a></h3>
 <ul>
@@ -1949,18 +1933,14 @@ mdbook build
 <li>无 PTY Shell 能持续读取标准输入直到 EOF；命令请求必须携带非空命令，二者不能共用同一能力票据。</li>
 <li>TCP 目标连接成功前不会发送 <code>accepted</code>，Shell、命令与 SFTP 在 exec 附着后发送确认。</li>
 <li>TCP 数据先于对应方向的 EOF 到达，单向 EOF 保留反向传输，stderr 不进入 HTTP、WebSocket 或 SFTP 数据。</li>
-<li>请求取消能够取消尚未完成的 Dial，并释放已建立的 TCP 连接；Runtime 停止和执行目标替换执行相同清理。</li>
+<li>请求取消能够取消尚未完成的拨号，并释放已建立的 TCP 连接；Runtime 停止和执行目标替换执行相同清理。</li>
 <li>TCP 连接与传输错误通过 RPC 返回，Shell、命令和 SFTP 保留 exec 退出状态；正常 TCP 结束保留独立的半关闭语义。</li>
 <li>IPv4-only 和 IPv6-only 服务都在目标容器中连接；Agent 同端口的回环服务不会被选中，Compose Endpoint 连接其实际所属容器。</li>
 <li>日志队列满或上传失败时，控制命令和执行结果继续按生命周期事实推进。</li>
 <li>单项资源采集成功即可更新对应缓存；发往 Gitea 的统计仍是完整快照。</li>
 <li>Dev Container 可以通过本地 socket 增删和查询 Endpoint。</li>
-<li>普通 TCP 与 USB/IP 共享监听管理和半关闭传输；监听与接受使用独立票据，普通监听取消保留已建立连接，USB/IP 来源取消关闭对应设备流。</li>
-<li>多个转发在同一 SSH 连接共存，取消确认后不再打开该绑定的新 channel；来源重连使用新监听 ID，旧清理不影响新来源。</li>
-<li>本地 USB/IP API 提供 sources/list/attach/status/detach，选择来源和 VHCI 端口；来源名重复明确失败，多个来源的同名设备通过来源加 bus ID 区分。</li>
-<li>创建和恢复都按当前能力安装或清除平台 USB 命令，插件据此展示功能；短命令超时会结束该次执行，已建立的数据连接使用会话生命周期。</li>
-<li>JSON 查询区分无来源、来源查询失败和空设备列表；已导入设备保留 VHCI 端口零，来源断开后仍可查询和断开设备。</li>
-<li>来源查询共用总期限，单个来源失败不隐藏其他设备；来源关闭会取消对应的短命令并清理设备流，其他来源保持在线。</li>
+<li>监听与接受连接使用独立票据。取消监听保留已建立的连接，SSH 会话断开后回收该会话的全部转发。</li>
+<li>同一 SSH 会话可以持有多个转发。取消确认后该监听停止打开新通道；重新绑定使用新的监听 ID。</li>
 <li>公共业务类型在公共协议中只有一份定义。</li>
 <li><code>PrepareVolume</code> 只接受当前身份和操作许可；格式化请求重复调用明确失败，挂载成功确认可重复提交。</li>
 <li>Image Mirror 和 Build Cache 的许可分别来自对应组件一次成功获取或续约租约的确认；发送、等待和服务运行均受对应许可到期控制。</li>
@@ -2022,11 +2002,9 @@ mdbook build
 <h2 id="隔离存储与设备"><a class="header" href="#隔离存储与设备">隔离、存储与设备</a></h2>
 <p>每个环境模板绑定运行方式、StorageClass、资源限制和 Dev Container 附加配置。Kata 与 Sysbox 进一步选择 RuntimeClass，该资源需要使用 <code>codespace.gitea.dev/isolation=kata</code> 或 <code>codespace.gitea.dev/isolation=sysbox</code> 标签声明隔离方式，Manager 才会把它作为对应模板选项。Native 使用集群默认 CRI，不保存 RuntimeClass，并从 Node 可分配扩展资源中选择 Device Plugin 设备。这样集群安装结果与模板选择使用同一份可查询事实，保存接口也能在创建工作负载前发现运行时、存储或设备能力不匹配。保存成功后，模板控制器依据这些依赖的实际可用性自动维护就绪状态，使依赖变化能够直接反映到管理页面。</p>
 <p>Kata 需要硬件虚拟化或可用的嵌套虚拟化；Sysbox 需要受支持的内核、容器运行时和存储驱动。Kata 的工作区卷以块设备进入来宾，Sysbox 与 Native 的工作区卷以文件系统挂载；Manager 根据运行方式选择对应形式。Native 通过 Kubernetes 扩展资源和 Device Plugin 分配设备，Manager 把同一设备数量写入 Pod requests 与 limits，让 kubelet 保持唯一的设备分配权威。模板再选择 CDI 或手动映射，将 Runtime 已获得的设备传给主 Dev Container；额外节点路径由管理员在模板中显式授权。</p>
-<p>需要远程 USB 的 Kata 节点池使用包含 <code>DEVTMPFS</code>、<code>USB</code>、<code>USBIP_CORE</code>、<code>USBIP_VHCI_HCD</code> 和目标设备类驱动的来宾内核，并在 Runtime Agent 启动前使 VHCI 控制器处于活动状态。平台从 <code>/sys/devices/platform/vhci_hcd.*</code> 发现能力，因此同一控制面可管理普通及支持 USB/IP 的 Kata 节点池。用户通过 Gateway SSH 注册 <code>usbip.&lt;来源名&gt;:3240</code>，SSH 客户端连接实际 USB/IP 服务端；多个来源使用各自的 Agent 回环随机端口。主 Dev Container 按发行版启动 udev/eudev，设备规则和非 root 权限随开发镜像交付。</p>
-<p>USB/IP 的隔离边界是 Codespace 对应的 Kata 虚拟机。Agent、主 Dev Container 和嵌套 Docker 共享该工作区的来宾设备视图。来源归属于注册它的 SSH 连接，同名注册报错；关闭一个来源只回收该来源，Runtime 停止时全部回收。普通 SSH 反向转发监听在 Dev Container 的实际网络命名空间，USB/IP 特殊绑定监听在 Agent 回环地址；回环地址限制网络范围，认证来自 SSH、Manager 票据和 Agent mTLS。能访问本地 Agent Unix socket 的进程属于工作区信任范围。SSH 认证不能消除恶意 USB 设备或来宾驱动漏洞的风险，工作站也需保护其 USB/IP 服务。</p>
-<p>使用需要特权能力的 Kata 配置时，所选 Kata handler 必须启用 <code>privileged_without_host_devices=true</code>，把来宾内能力与宿主机设备注入分开。整棵来宾 devtmpfs 的设备节点会在主容器标准 <code>/dev</code> 中可见，但能否打开仍受设备 cgroup 和 Linux capability 控制；显式 Dev Container <code>privileged</code>、<code>devices</code>、<code>capAdd</code> 或等效的标准配置可以扩大来宾内部的设备访问范围。部署验证应同时检查实际 RuntimeClass handler、Kata 配置和 Pod 的设备挂载，而不能只检查 RuntimeClass 名称。</p>
+<p>Kata 的容器运行时处理器需要启用 <code>privileged_without_host_devices=true</code>，使来宾内的特权操作与宿主机设备授权相互独立。部署时核对 RuntimeClass 实际选择的处理器、containerd 配置和 Pod 挂载，确认工作区使用来宾设备。</p>
 <p>Kata 与 Sysbox 分别按官方文档安装，并先在专用节点池使用平台镜像和目标 StorageClass 完成真实 Pod 验证。Native 节点需要验证默认 CRI 能够运行平台所需的嵌套 Docker，并为模板需要的资源安装 Device Plugin。选择 CDI 传递时，准备节点 CDI 定义及 Runtime 所需的设备、挂载和 hook 依赖；选择手动映射时，验证声明路径与设备权限即可。设备选择和路径边界见<a href="codespace/runtime-platform.html#native-%E8%AE%BE%E5%A4%87%E4%B8%8E-cdi">Native 设备设计</a>。每个 Codespace 使用独立 PVC，StorageClass 需要适配所选运行方式、节点和扩容策略。</p>
-<p>三种运行方式都需要让 Agent 读取内部 Docker 容器的进程信息并进入其网络命名空间，以创建正向连接和普通反向监听。部署验证使用平台既有运行权限完成这一操作，同时检查 IPv4、IPv6 及辅助服务容器，才能确认实际运行时提供了完整的容器网络访问能力。socket 使用 Agent 的凭据与 cgroup，整体统计仍归属 Runtime Pod；容器账户权限由 Shell/SFTP 的 Docker exec 保持。</p>
+<p>三种运行方式都需要支持 TUN/TAP 和网络命名空间。Kata 使用来宾内核的设备，Sysbox 和 Native 从节点挂载 <code>/dev/net/tun</code>。Agent 还需要访问内部容器的网络命名空间，才能在正确的容器内建立端口转发。部署时分别验证主容器和 Compose 辅助服务，避免把 Agent 自身的回环服务当作应用。设备和权限的用途见<a href="codespace/runtime-platform.html#%E5%AE%B9%E5%99%A8%E7%BD%91%E7%BB%9C%E5%AE%9E%E9%AA%8C">容器网络实验</a>。</p>
 <h3 id="实现验收点-93"><a class="header" href="#实现验收点-93">实现验收点</a></h3>
 <ul>
 <li>模板引用的 RuntimeClass、StorageClass 与扩展资源可用时自动就绪，任一适用依赖失效时状态会指出具体资源。</li>
@@ -2034,12 +2012,10 @@ mdbook build
 <li>管理页面中 RuntimeClass 与隔离方式联动，StorageClass 来源于当前集群；不存在的资源无法保存。</li>
 <li>Kata 与 Sysbox 创建的 PVC 分别采用块模式与文件系统模式。</li>
 <li>Native 使用默认 CRI 和文件系统 PVC，已分配设备通过所选 CDI 或手动映射进入主 Dev Container，配置的远程用户可以实际访问设备；节点路径与管理员授权一致。</li>
-<li>支持 USB/IP 的 Kata 来宾在 Agent 启动前具有活动 VHCI；普通 Kata 来宾仍能运行，只是不提供远程 USB 能力。</li>
-<li>完整 USB/IP 验证经过 Manager、Gateway SSH、Agent、Runtime 回环监听和主容器标准 <code>/dev</code>，覆盖两个来源的重复 bus ID、独立取消、非 root 设备 I/O、断线重连及停止恢复；普通反向转发在 Native、Sysbox、Kata 中验证容器内动态端口。</li>
-<li>完整验证确认 Kubernetes 节点设备不会隐式进入 Runtime，关闭一个 USB/IP 来源只释放该来源的桥接连接；停止 Runtime 释放全部监听和连接，旧 Runtime 的票据不能访问新 Runtime。</li>
-<li>使用特权 Kata 配置时，实际 handler 与 <code>privileged_without_host_devices=true</code> 均已核对，工作区设备可见性没有越过 Kata 虚拟机边界。</li>
+<li>Kata 的运行时处理器启用 <code>privileged_without_host_devices=true</code>，特权容器的可见设备符合来宾隔离要求。</li>
+<li>主容器在创建和恢复后都可使用 TUN/TAP。SSH 反向转发可以在主容器内分配并访问动态端口，停止 Runtime 后释放监听和连接。</li>
 <li>Runtime 内 Docker 可用，并且无法访问节点容器运行时或 Kubernetes API 身份。</li>
-<li>Native、Sysbox、Kata 的实际 Pod 都能在授权容器内建立正反向 TCP socket；Agent 同端口服务不会被误访问，容器重建后查询新的网络命名空间。</li>
+<li>在主容器和 Compose 辅助服务中分别验证 IPv4 和 IPv6 回环访问；容器重建后转发指向新的网络命名空间。</li>
 <li>Runtime Pod 按模板声明 CPU、内存请求及可选上限，设备数量由 Device Plugin 分配；PVC 按模板申请容量，实际可用空间和容量约束由存储实现提供。</li>
 <li>Pod 替换后 PVC 数据可以由新的 Runtime 恢复。</li>
 </ul>
@@ -2104,11 +2080,11 @@ mdbook build
 <li>恢复后通过 Site UID 和数字 Codespace ID 重新关联 CR、PVC 与 Gitea 记录，并核对实际资源 UID。</li>
 </ul>
 <h2 id="上线验收"><a class="header" href="#上线验收">上线验收</a></h2>
-<p>CI 验证发布产物，目标集群仍需验证自身的运行时、存储和网络配置。测试分层与发布要求见<a href="codespace/implementation.html">实施与测试</a>，专用测试节点的准备、USB/IP 测试内核和执行命令见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>。正式启用前应在目标集群完成：</p>
+<p>CI 验证发布产物，目标集群仍需验证自身的运行时、存储和网络配置。测试分层与发布要求见<a href="codespace/implementation.html">实施与测试</a>，专用测试节点的准备和执行命令见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>。正式启用前应在目标集群完成：</p>
 <ol>
 <li>两个站点分别完成创建和删除，验证资源与网络隔离；</li>
 <li>每种启用的 RuntimeClass 完成 create、stop、resume 和 delete；</li>
-<li>验证 Web IDE、PTY、SSH、SFTP、HTTP Endpoint 与回环端口转发；</li>
+<li>验证 Web IDE、PTY、SSH、SFTP、HTTP Endpoint 与 SSH 本地和远程端口转发；</li>
 <li>替换 Runtime Pod，验证旧访问失效和 PVC 数据恢复；</li>
 <li>切换 Manager Leader，验证操作保持唯一执行；</li>
 <li>分别清空 Image Mirror 和 Build Cache，验证 Image Mirror 在授权范围内回源、Build Cache 回到本地构建；</li>
@@ -2208,22 +2184,21 @@ mdbook build
 <li>Web IDE 端到端测试覆盖受支持选项类型、HTTP、WebSocket、进程重启和恢复持久化；官方提供方验证各自的真实配置与插件行为。</li>
 </ul>
 <h2 id="真实环境验证"><a class="header" href="#真实环境验证">真实环境验证</a></h2>
-<p>Kubernetes 端到端测试在专用测试集群中使用摘要固定的平台镜像和独立命名空间。一个集群由同一套 Manager 控制面协调集群级 GiteaSite 和 EnvironmentTemplate；独立命名空间用于组织测试资源，其他 Manager 安装需要在测试前停用，以避免两套控制面修改同一资源。Kata、Sysbox 与 Native 通过同一入口分别执行，使结果明确对应实际 RuntimeClass、默认 CRI、Device Plugin、CDI 与 StorageClass。测试在 Runtime Pod 内验证 Docker、Dev Container 和持久卷，而不是借用开发机的容器运行时。CI 为三种运行方式分别准备全新 k3s worker，导入同一份平台镜像产物；节点准备、测试内核缓存和执行步骤由 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>维护。</p>
-<p>测试开始前检查集群能力、核心镜像、伪 Web IDE OCI 布局和测试协议服务监听地址，随后覆盖组件身份、Leader 切换、访问路径、S3 兼容缓存和完整生命周期。测试进程提供 Gitea 协议对端，使 Kubernetes 平台测试不依赖另一套产品部署；Gitea 对 Manager 的适配由 Gitea 仓库测试验证。Runtime 内执行的测试及时输出场景开始、结果和失败信息，便于区分外部下载缓慢与执行阻塞。成功后清理测试资源；失败时先收集资源状态、事件和组件日志，再执行清理，诊断文件保留用于定位。</p>
-<p>Docker 持久化测试复用 Agent 的 Docker 启动与 PID 1 监督入口，使 cgroup 准备、网络和关停行为与产品一致。首次 Pod 初始化卷，替换 Pod 检查并挂载已有文件系统，再验证保存的容器和工作区数据。故障诊断使用有限期限读取资源状态和日志；来宾内核日志依赖 Pod 仍可访问，Pod 已退出时由 CI 保存的节点内核及容器运行时日志补充原因。</p>
-<p>官方 Feature 会从外部下载软件包和二进制。真实环境测试为此保留有界的下载时间，并让外层测试期限大于内层执行期限，使慢速网络下仍能完成安装和失败清理；普通测试仍使用原有的快速入口。</p>
+<p>站点、环境模板和组件都是集群级资源。端到端测试使用专用集群，由同一套 Manager 管理这些资源，避免多套控制面同时修改测试对象。测试进程模拟 Gitea 协议服务，Manager 通过公开协议访问它；Gitea 侧的业务适配由 Gitea 仓库验证。</p>
+<p>CI 为 Kata、Sysbox 和 Native 分别准备独立的 k3s 节点，按摘要导入同一份平台镜像。Kata 使用发行包自带的来宾内核。Docker 持久化测试复用 Agent 的启动流程和 PID 1 进程管理逻辑，确保容器、网络与卷恢复都在目标 Runtime Pod 中执行。节点准备、运行命令和故障排查见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>。</p>
+<p>部分 Feature 需要下载外部软件包。外层测试为容器内命令结束、收集诊断和清理预留时间，便于区分下载超时与运行时退出。测试按本轮创建的对象和运行标识清理资源，站点命名空间由站点控制器根据归属关系回收。</p>
 <h3 id="实现验收点-101"><a class="header" href="#实现验收点-101">实现验收点</a></h3>
 <ul>
 <li>测试开始前检查集群 API、所选 RuntimeClass 或默认 CRI、StorageClass、镜像和凭据；Native 还检查测试设备资源与 CDI 定义。</li>
 <li>测试集群在执行期间由本轮测试安装的 Manager 控制面协调。</li>
-<li>每种支持的隔离模式完成 create、stop、resume、delete 和访问验证。</li>
+<li>每种隔离模式都能创建、停止、恢复和删除工作区。创建与恢复后通过 SSH 验证双向端口转发，并在主容器的具名网络命名空间中创建 TUN、TAP、veth 和网桥。</li>
 <li>停用构建缓存时，镜像缓存仍持有有效写入租约。重新启用构建缓存并切换 Manager Leader 后，两个 Registry 分别以原身份续租。Gateway 通过自己的控制连接恢复路由和访问授权。</li>
 <li>Runtime Pod 内通过生产 Docker 启动和 PID 1 监督流程验证数据恢复，并执行 Dev Container 官方场景。</li>
 <li>Runtime 内的测试结果在场景结束时立即输出，失败信息保留到外层测试日志。</li>
 <li>诊断请求使用有限期限，保存可取得的 Pod 状态、日志及节点运行时证据，并继续清理测试资源。</li>
 <li>工作区创建时通过镜像缓存拉取 OCI Feature，向构建缓存发布成品镜像和 BuildKit 缓存。使用独立的 S3 兼容服务验证构建缓存的读写和清理。</li>
 <li>测试协议服务只实现端到端场景需要的 Gitea 行为，Manager 仍通过公开协议和真实网络连接访问它。</li>
-<li>测试结束后自动确认没有孤立资源。</li>
+<li>测试结束后确认本轮站点、组件、模板和测试命名空间已删除。测试或清理失败时保留诊断文件，已存在的诊断目录保持原样。</li>
 <li>Kata 验证首次块卷初始化，以及替换 Pod 后检查并挂载原文件系统的数据恢复行为。</li>
 <li>Sysbox 验证隔离用户映射和文件系统 PVC；Native 使用本地 Device Plugin 验证 CDI 环境变量选择、设备节点选择和手动映射，覆盖普通用户设备读写、挂载、环境以及恢复后的分配和附加组变化。</li>
 </ul>
