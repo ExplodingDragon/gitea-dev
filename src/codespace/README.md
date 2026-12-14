@@ -51,9 +51,9 @@ flowchart LR
 
 ## 运行原则
 
-每个 Gitea 站点使用独立命名空间。Runtime Pod 在明确选择的 Kata、Sysbox 或 Native 方式中运行专属 Docker，实际 Dev Container 由该 Docker 构建和启动。Kata 与 Sysbox 使用对应 RuntimeClass，Native 使用集群默认 CRI，由 Device Plugin 分配设备，再按模板通过 CDI 或手动映射传给主 Dev Container。管理员还可以显式授权设备所需的额外节点路径，具体边界见[Native 设备设计](runtime-platform.md#native-设备与-cdi)。工作区、Docker 数据和 IDE 数据保存在独立 PVC；短期 Token、Secret 和 socket 保存在易失目录。
+每个 Gitea 站点使用独立命名空间。每个 Runtime Pod 运行专属 Docker，负责构建和启动 Dev Container。环境模板决定隔离方式：Kata 与 Sysbox 选择带相应隔离标签的 RuntimeClass，Native 使用集群默认 CRI。Native 还可以把 Device Plugin 分配的设备通过 CDI 或手动映射传给主 Dev Container，额外的节点路径由管理员单独授权，见[Native 设备设计](runtime-platform.md#native-设备与-cdi)。
 
-环境模板显式选择运行方式。Kata 与 Sysbox 进一步选择带对应隔离标签的 RuntimeClass，Native 保持 RuntimeClass 为空并使用默认 CRI。恢复继续使用创建时确定的配置，从而保持隔离、设备和存储语义稳定。环境恢复以 PVC 中的持久数据为准，Cache 只保存可以重新生成的加速数据。
+恢复时沿用创建时的配置和实例专属 PVC，保持隔离方式、设备配置及工作区、Docker 和 IDE 数据一致。短期凭据和套接字保存在易失目录。Cache 只存放可以重新生成的加速数据，因此恢复不依赖远程缓存。
 
 ### 实现验收点
 

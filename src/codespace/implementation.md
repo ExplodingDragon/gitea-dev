@@ -59,7 +59,8 @@ Codespace 仓库的工具版本由模块文件、Makefile 和[持续集成配置
 | `devcontainer`、`internal/devcontainerruntime`、`internal/agent` | 标准配置解析、平台镜像定制、容器生命周期和凭据投递 | [Runtime 与持久数据](runtime-platform.md#runtime-与持久数据) |
 | `internal/webide`、`internal/cluster/web_ide.go`、`providers` | 通用提供方协议、OCI 解析和独立编辑器适配 | [Provider 开发指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md) |
 | `internal/gateway`、`internal/agent`、`internal/runtimecmd` | 路由与连接复用、Docker exec、访问流传输 | [Gateway 与访问](runtime-platform.md#gateway-与访问)、[内部 RPC](rpc-spec.md#组件与-agent) |
-| `internal/cache`、组件控制器与控制流 | Registry、凭据授权和单写维护许可 | [Cache](runtime-platform.md#cache) |
+| `internal/component`、`internal/cluster` 组件服务 | Gateway 和 Cache 的控制连接、身份验证、配置下发与许可续期 | [组件与 Agent](rpc-spec.md#组件与-agent) |
+| `internal/cache`、`internal/cluster` 缓存管理 | Registry 本地授权与存储维护、Manager 写入租约和清理许可 | [Cache](runtime-platform.md#cache) |
 | `internal/agent`、`internal/cgroup`、`internal/cluster` 资源采集 | Agent 探测、Kubernetes 采样、来源选择与完整快照上报 | [运行资源统计](runtime-platform.md#运行资源统计) |
 | `internal/logbuffer`、`internal/runtimeevent`、Agent 输出与 Manager 诊断 | 共用脱敏与有界日志缓冲，操作输出和限流事件统一上传 | [操作日志](rpc-spec.md#操作日志) |
 
@@ -115,7 +116,7 @@ Docker 持久化测试复用 Agent 的 Docker 启动与 PID 1 监督入口，使
 - 测试开始前检查集群 API、所选 RuntimeClass 或默认 CRI、StorageClass、镜像和凭据；Native 还检查测试设备资源与 CDI 定义。
 - 测试集群在执行期间由本轮测试安装的 Manager 控制面协调。
 - 每种支持的隔离模式完成 create、stop、resume、delete 和访问验证。
-- Leader 切换、Pod 删除与 Cache 丢失具有恢复验证。
+- Gateway 与 Cache 运行时切换 Manager Leader，验证原 Registry 写入者能向新 Leader 续租；另行验证 Pod 删除和缓存丢失后的恢复。
 - Runtime Pod 内通过生产 Docker 启动和 PID 1 监督流程验证数据恢复，并执行 Dev Container 官方场景。
 - Runtime 内的测试结果在场景结束时立即输出，失败信息保留到外层测试日志。
 - 诊断请求使用有限期限，保存可取得的 Pod 状态、日志及节点运行时证据，并继续清理测试资源。

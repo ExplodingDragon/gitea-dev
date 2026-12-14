@@ -57,11 +57,11 @@ Kata 与 Sysbox 分别按官方文档安装，并先在专用节点池使用平�
 
 Manager、Gateway、Cache 和 Runtime 使用同一个核心平台镜像引用，但作为独立工作负载运行。Web IDE 使用独立发布的提供方镜像，通过 Runtime Pod 的只读 `image` volume 交付程序；启动流程见[Web IDE 交付与启动](runtime-platform.md#web-ide-交付与启动)。保存 Web IDE 配置时 Manager 读取 OCI 元数据，Pod 启动时由 Kubernetes 拉取并挂载实际镜像层。因此 Manager 与 Runtime 节点分别需要访问镜像仓库。私有仓库凭据通过 Helm 引用现有 Docker Registry Secret，Manager 使用它解析元数据，并把同一凭据同步到站点命名空间供 Runtime Pod 拉取。
 
-生产环境的 Gateway 建议至少运行两个副本。控制器使用软反亲和性优先分散到不同节点，因此单节点测试集群仍可运行，多节点集群则能降低节点故障影响；PDB 保护计划内驱逐，实际容量仍需要集群为至少一个替代 Pod 保留资源。Cache 固定为一个 Recreate 副本，其 PVC 使用 ReadWriteOnce，升级窗口允许短暂缓存不可用；Runtime 可以在授权范围内回源，因此这不会改变 Codespace 的持久数据。
+生产环境的 Gateway 建议至少运行两个副本。控制器使用软反亲和性优先分散到不同节点，因此单节点测试集群仍可运行，多节点集群则能降低节点故障影响；PDB 保护计划内驱逐，实际容量仍需要集群为至少一个替代 Pod 保留资源。Cache 使用单副本 Recreate 策略更新。更新期间 Runtime 可以在原授权范围内回源，短暂的缓存中断不影响 Codespace 的持久数据。
 
 标签模式在创建 Pod 时检查最新镜像。更新部署版本后，Manager 和 Gateway 滚动更新，Cache 按 Recreate 策略先停后启；用户 Runtime 保持运行，直到普通生命周期操作需要创建新的 Pod。摘要模式始终引用同一内容，适合生产和故障复现。这样既能让开发集群及时取得更新，也不会为了刷新标签而中断用户会话。
 
-Dev Container 镜像由 Runtime 内的 Docker 拉取或构建。Cache 可以使用 PVC 或 S3，内容属于可重新生成的性能数据。文件系统 Cache 的 PVC 与组件同名并由组件拥有；改用 S3 后控制器回收这块缓存卷。每个 Cache 使用同名 ClusterIP Service 的 `443/https` 端口，Manager 根据 Service 名称签发内部服务证书，Runtime Docker 通过安装级内部根证书验证连接。Cache 只在集群网络中提供，多个站点通过短期凭据和独立命名空间共享它。
+Dev Container 镜像由 Runtime 内的 Docker 拉取或构建。Cache 可以使用 PVC 或 S3，内容属于可重新生成的性能数据。文件系统 Cache 使用与组件同名、由组件拥有的 ReadWriteOnce PVC；改用 S3 后控制器回收这块缓存卷。每个 Cache 使用同名 ClusterIP Service 的 `443/https` 端口，Manager 根据 Service 名称签发内部服务证书，Runtime Docker 通过安装级内部根证书验证连接。Cache 仅供集群内访问。多个站点可共享同一个服务，个人构建缓存与公共镜像采用不同的[授权与复用规则](runtime-platform.md#cache)。
 
 每个站点使用独立命名空间和 NetworkPolicy；用户流量统一进入 Gateway，再由 Gateway 连接 Agent。外部 DNS 与 TLS 由 Ingress、cert-manager 或集群运维维护，SSH 可以通过 Manager 创建的独立 LoadBalancer Service 发布。外部入口证书与 Cache 内部 HTTPS 证书服务于不同网络边界，分别由入口设施和 Manager 内部 CA 维护。
 
@@ -89,7 +89,7 @@ Gitea 使用公共 CA 时站点配置留空 CA Bundle。使用内部 CA 时，�
 - Cache 清空后可以在原授权范围内回源。
 - 文件系统与 S3 缓存使用同一授权流程，切换后只保留当前后端所需的工作负载资源。
 - Cache Service 固定提供集群内 `443/https`，Runtime Docker 和 BuildKit 使用内部根证书完成验证。
-- Cache 的每个 Registry 请求都携带 Manager 签发的短期凭据，共享 Cache 仍按站点、仓库和用户隔离。
+- Registry 校验 Manager 签发的短期凭据。构建缓存按站点 UID 和用户 ID 隔离，公共镜像按上游允许列表提供只读访问。
 - 多副本 Gateway 优先分散到不同节点，并在计划内驱逐时由 PDB 保留可用入口。
 - Cache 以单副本 Recreate 方式更新；缓存暂时不可用时 Runtime 可以按原授权回源。
 - 公共 CA 和自定义 CA 的 Gitea 都能完成注册、仓库克隆、镜像拉取、Feature 下载与容器内访问；更新 Bundle 后恢复环境使用新证书。
@@ -102,7 +102,7 @@ Manager 维护安装级内部 CA，并为 Manager、Agent、Gateway 和 Cache �
 
 根 CA 有效期为 10 年，用于保持安装恢复所需的信任边界；签发 CA 有效期为 1 年并提前 30 天轮换，用于减少长期在线私钥的暴露范围；工作负载证书有效期为 24 小时并提前 8 小时轮换，使短期控制面故障仍有恢复窗口。轮换只更新 Secret 或 Manager 内存中的证书，Pod 模板不包含证书内容摘要，因此普通轮换不会重建正在运行的工作负载。
 
-Agent、Gateway 和 Cache 对 Secret 投影的证书使用一分钟内存缓存。构造 TLS 客户端或服务端时先完成首次校验，后续新握手每分钟最多重新读取一次证书文件；刷新失败时，仍在有效期内的上一份完整快照继续服务，过期证书不会继续用于新握手。最终轮换可见时间由 Kubernetes Secret 投影延迟和最多一分钟的进程内检查延迟组成。Manager 的服务器证书直接保存在内存中，轮换后立即供新连接使用。
+Agent、Gateway 和 Cache 对 Secret 投影的证书使用一分钟内存缓存。构造 TLS 客户端或服务端时先完成首次校验，后续新握手每分钟最多重新读取一次证书文件；刷新失败时，仍在有效期内的上一份完整快照继续服务，过期证书不会继续用于新握手。Secret 投影更新后，新握手使用刷新后的快照。已建立的 Gateway 和 Cache 控制连接在检测到身份或信任根变化后[重新认证](rpc-spec.md#组件与-agent)。Manager 的服务器证书直接保存在内存中，轮换后立即供新连接使用。
 
 内部 CA 保存在管理命名空间的 Kubernetes Secret 中。Manager 首次启动时通过 Kubernetes API 原子创建，多个副本读取同一份结果；随后 Manager 使用内存服务器证书启动内部双向 TLS 接口。CA Secret 缺失但已经存在受管资源时，Manager 要求从备份恢复，而不是生成新的信任根。生产集群需要为 Secret 启用静态数据加密，并把内部 CA、管理员令牌、各 Gitea 站点的 Manager 运行密钥、Gateway SSH 主机密钥、对象存储凭据和镜像凭据纳入备份与轮换。Gitea 范围注册令牌保存在 Gitea 数据库，不属于 Kubernetes 备份。
 
