@@ -216,13 +216,15 @@
 <li>两端接受相同大小范围的 RPC 消息，资源保存仍执行自己的对象大小校验。</li>
 </ul>
 <h2 id="组件与-agent"><a class="header" href="#组件与-agent">组件与 Agent</a></h2>
-<p>Gateway 和 Cache 使用各自身份连接 Manager。Gateway 控制响应包含配置时，配置与 Runtime 列表共同构成完整快照；Manager 比较配置与路由内容，连接序号和许可期限独立更新，使心跳确认不会被误认为配置变化。首次连接和重连发送完整快照，普通心跳只确认连接。Cache 按认证身份定位自身，并按配置限制上游、缓存范围和维护动作。Gateway 建立用户流前请求业务授权和短期 Agent 票据。</p>
+<p>Gateway 和 Cache 分别使用自己的组件证书连接 Manager。控制流持续复用通过认证的连接；组件证书或信任根更新、连接中的证书到期或 Manager 切换时，组件通过新的 HTTP/2 连接重新认证。Gateway 到 Agent 的业务连接独立于这条控制连接。</p>
+<p>Gateway 在首次连接和重连时上报完整活动状态，Manager 返回配置与 Runtime 路由的完整快照。后续活动确认只携带请求序号和许可时长。Gateway 只接受与当前待确认报告匹配的正时长许可，从报告发出时计算到期时间。这样即使下行配置仍在更新，也能发现上行停报。Gateway 建立用户流前还要取得业务授权和短期 Agent 票据。</p>
+<p>Cache 在重连后沿用写入者身份，按发送顺序递增请求序号。心跳与维护请求分别等待确认，只有 Manager 获取或续约写入租约成功后返回的匹配确认才能延长许可。Gateway 和 Cache 的独立配置推送都使用零时长，表示仅更新配置；Agent 的执行响应则用零时长明确撤销操作许可。</p>
+<p>Manager 在发放 Registry 凭据前登记最晚到期时间。维护许可中的 <code>ReadyAt</code> 为已有凭据保留完整推送时间，控制流重连或 Leader 切换后仍使用原值。清理时序见<a href="runtime-platform.html#cache">Cache</a>。</p>
 <p>Agent 以当前 Codespace CR 和 Pod 身份建立控制流。生命周期命令绑定操作版本，日志使用独立的批量 RPC，避免大量输出阻塞控制命令。Agent 先把执行阶段和结果原子写入 PVC，再向 Manager 上报，重连时复用已经完成的结果。报告中的阶段和结果统一归属 <code>AgentReport</code> 的操作版本，Manager 保存结果时保留这一版本。Agent 执行许可从请求发送时间计算，收到零许可立即清除现有许可并取消执行，使撤销不会被先前较长的许可覆盖。诊断日志使用下述内存发送流程，与执行事实的持久化分别处理。</p>
+<p>Manager 尚未取得当前操作的本地执行许可时返回 <code>Unavailable</code>，同时可以接收该操作的已完成事实；已完成、明确取消或恢复清理中的操作返回零许可。这样暂时无法授权与明确撤销具有不同语义。控制流重连重新建立会话和请求序号，同一操作的已有许可保留原到期时间；操作版本变化立即清除旧许可。续期响应必须匹配当前会话、请求序号和操作版本，因此旧连接或旧操作的响应不能延长当前执行时间。</p>
 <p>Agent 资源报告只包含当次采集成功的指标，缺失项由 Manager 保留仍有效的既有观察。Manager 按来源和指标缓存这些临时数据，组合后才对 Gitea 上报完整统计，因此单项采集失败不会被误解为零使用量。</p>
 <p>块卷挂载前使用 <code>PrepareVolume</code> 请求确认。Manager 根据 mTLS 身份读取当前 CR、Pod 和 PVC，并校验操作许可；首次请求持久记录格式化已开始后返回成功，挂载后确认请求把状态更新为就绪。这个独立请求发生在工作区可写之前，使卷初始化也能获得持久化保护，Agent 仍只访问 Manager 服务。</p>
-<p>Cache 控制流用递增序号关联请求和确认。Manager 首次获取或后续续约对应 Lease 成功后返回正的许可时长；后续独立配置推送的许可时长为零。客户端仅消费一次对应发送记录，并用发送时间计算到期，避免响应延迟或重放延长旧执行者的权限。Cache GC 的完整时序见<a href="runtime-platform.html#cache">运行平台</a>；其关键协议语义是：凭据只有在最晚到期时间登记成功后才返回，维护许可携带持久化的 <code>ReadyAt</code>，已有凭据可以在该时间前完成一次跨多个 HTTP 请求的镜像推送。</p>
-<p>控制流重连或 Manager 重启时，未完成维护沿用原 <code>ReadyAt</code>，保持既定凭据窗口；清理完成或维护许可过期后恢复新凭据发放。</p>
-<p>Gateway 使用按能力签发的短期票据访问 Shell、命令、SFTP、HTTP Endpoint 或回环端口。票据中的 <code>format_version</code> 标识签名内容格式，与 RPC 服务版本分别管理；签名覆盖期限、实例、Pod、目标版本和访问能力，Agent 按这些事实验证访问。Shell 与命令是两种独立能力，因为 SSH Shell 请求可以在没有 PTY 时通过标准输入接收脚本，而命令请求携带需要由登录 Shell 求值的明确内容。PTY 是这两种请求都可以附带的终端属性。这样 Agent 可以按实际请求签发和校验票据，VS Code Remote-SSH 等客户端也能通过无 PTY Shell 执行初始化脚本。Dev Container 通过挂载的 Unix socket 管理 Endpoint，不需要访问 Manager 网络端口。</p>
+<p>Gateway 使用按能力签发的短期票据访问 Shell、命令、SFTP、HTTP Endpoint 或回环端口。票据中的 <code>format_version</code> 标识签名内容格式，与 RPC 服务版本分别管理；签名覆盖期限、实例、Pod、目标版本和访问能力，Agent 按这些事实验证访问。Shell 与命令是两种独立能力，因为 SSH Shell 请求可以在没有 PTY 时通过标准输入接收脚本，而命令请求携带需要由登录 Shell 求值的明确内容。PTY 是这两种请求都可以附带的终端属性。Manager 按请求的能力签发票据，Agent 校验票据后执行相应操作。VS Code Remote-SSH 等客户端因此可以通过无 PTY Shell 执行初始化脚本。Dev Container 通过挂载的 Unix socket 管理 Endpoint，不需要访问 Manager 网络端口。</p>
 <p>远程转发复用同一票据模型，监听和接受连接使用两种独立能力。<code>ReverseTCPListen</code> 的目标是容器 TCP 绑定或 USB/IP 来源二选一；Agent 创建监听后返回 <code>reverse_tcp_ready.port</code>。普通绑定使用主容器网络命名空间，USB/IP 使用 Agent 回环随机端口。后续监听流报告连接 ID，Gateway 为每个连接建立独立 Access 流。监听 ID 和连接 ID 仅在当前 Runtime 内存中有效；全部待接受和已建立连接共享现有上限，未在 30 秒内领取的待接受连接释放。</p>
 <p><code>Access</code> 的 <code>accepted</code> 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 回环转发共用 TCP 消息语义：<code>stdin</code> 与 <code>stdout</code> 传输数据，<code>stdin_eof</code> 只结束向目标发送，<code>stdout_eof</code> 只表示目标停止发送，<code>exit_status</code> 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。</p>
 <p>Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再通过 Access 流转发数据。SSH 本地转发选择主容器，HTTP Endpoint 使用当前访问目标中保存的容器 ID，因此 Compose 辅助服务也能使用同一实现。普通反向监听复用同一套命名空间查询。每次创建 socket 都读取 Docker 的当前运行 PID，并打开对应的网络命名空间句柄；进入命名空间完成创建后即释放句柄，数据传输由 socket 保持原网络归属。</p>
@@ -233,10 +235,12 @@
 <p>内部 Proto 生成到 <code>codespace/internal/rpc</code>，从 Go 包边界上阻止其他仓库依赖运行实现。需要跨越 Gitea 与 Manager 的业务类型由公共协议定义，内部协议直接引用这些类型，避免维护重复消息。</p>
 <h3 id="实现验收点-2"><a class="header" href="#实现验收点-2">实现验收点</a></h3>
 <ul>
-<li>Gateway 与 Cache 分别使用绑定自身角色的身份和能力。</li>
+<li>Gateway 和 Cache 控制流重连使用新的 mTLS 连接，Manager 核对组件角色与 UID。</li>
+<li>只有当前请求的有效确认才能续期，独立配置推送及迟到或重复的确认保持原许可期限。</li>
 <li>Gateway 重连能恢复完整路由，配置存在且 Runtime 列表为空时清空路由，普通心跳保持现有配置。</li>
 <li>Agent 报告的阶段与结果使用同一操作版本；已经完成的操作返回零许可，Agent 收到零许可后清除旧期限并取消尚在执行的任务。</li>
-<li>控制流建立失败和运行中断都进入现有重连流程，取消请求会释放连接。</li>
+<li>控制流暂时中断时按剩余许可重连；明确撤销授权后停止相应服务，取消请求会释放连接。</li>
+<li>Manager 许可暂不可用时接收当前版本的事实并返回 <code>Unavailable</code>；重连保留同一操作的原许可期限，操作版本变化清除旧许可，续期只接受匹配当前会话、请求序号和操作版本的响应。</li>
 <li>Agent 票据只适用于一个 Runtime、Pod、目标版本和访问能力。</li>
 <li>无 PTY Shell 能持续读取标准输入直到 EOF；命令请求必须携带非空命令，二者不能共用同一能力票据。</li>
 <li>TCP 目标连接成功前不会发送 <code>accepted</code>，Shell、命令与 SFTP 在 exec 附着后发送确认。</li>
@@ -256,9 +260,7 @@
 <li>公共业务类型在公共协议中只有一份定义。</li>
 <li><code>PrepareVolume</code> 只接受当前身份和操作许可；格式化请求重复调用明确失败，挂载成功确认可重复提交。</li>
 <li>Cache 许可来自一次成功获取或续约租约的对应确认；发送、等待和服务运行均受许可到期控制。</li>
-<li>Cache 凭据只有在其到期时间登记成功后才返回；维护冻结新凭据，已有凭据在 <code>ReadyAt</code> 前覆盖 blob、HEAD 和 manifest 的完整多请求写入。</li>
-<li><code>ReadyAt</code> 在控制流重连和 Manager 重启后保持，清理完成、失败或许可过期后才恢复凭据发放。</li>
-<li>GC Lease 的最近完成时间在控制连接轮换后仍有效，最小间隔内不会重复触发清理。</li>
+<li>Cache 凭据的到期时间登记成功后才能发放；维护许可的 <code>ReadyAt</code> 在控制流重连和 Manager 重启后保持不变。</li>
 </ul>
 <h2 id="操作日志"><a class="header" href="#操作日志">操作日志</a></h2>
 <p>Manager 是向 Gitea 提交日志的唯一主体。基础设施进度在 Manager 内产生，Agent 的阶段与命令输出通过 <code>UploadLogs</code> 提交；实例内脚本和 Provider 通过公共事件命令提交运行期诊断。这些来源进入实例当前操作的同一个内存队列，按 Manager 接收顺序发送；操作输出保留原始时间戳，公共事件由 Manager 生成时间戳。这让 Pod 创建之前就有进度，运行期间也能留下应用诊断，同时把偏移和网络重试集中在发送层。</p>
@@ -287,7 +289,7 @@
 <h2 id="错误重试与关闭"><a class="header" href="#错误重试与关闭">错误、重试与关闭</a></h2>
 <p>接口使用标准 RPC 状态区分参数、认证、权限、对象、状态冲突和暂时不可用。写操作通过操作版本、资源 UID、Metadata 代数或稳定资源键实现幂等。</p>
 <p>请求校验错误明确标记为参数错误，已知业务冲突映射到对应状态。数据库、缓存和其他未分类内部故障返回脱敏的 Internal，服务端记录诊断原因；取消和超时保留各自的状态。FailureDetail 只携带调用端实际使用的分类，代数和日志偏移的一致性由服务端校验以及成功响应共同保证。</p>
-<p>所有跨组件连接都具有应用层身份。流式接口限制消息大小、空闲时间和缓冲；组件关闭时先停止接收新请求，再在有限时间内释放已有连接。</p>
+<p>跨组件连接通过应用层身份校验。控制流按请求等待确认，已确认的许可期限决定断连后还可服务多久。长时间运行的会话可以持续传输，单次建连和授权请求各有超时；关闭组件时停止接收新请求并释放已有连接。</p>
 <h3 id="实现验收点-4"><a class="header" href="#实现验收点-4">实现验收点</a></h3>
 <ul>
 <li>同类失败在不同服务中使用一致的 RPC 状态。</li>
