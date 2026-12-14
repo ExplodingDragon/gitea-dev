@@ -21,7 +21,8 @@ Gitea 是用户、仓库权限和业务状态的权威来源；Manager 是运行
 | Kubernetes         | 调度、命名空间、配额、持久卷、工作负载和 Leader Lease         |
 | Codespace Agent    | Runtime Pod 的 PID 1，管理专属 Docker、Dev Container 和访问流 |
 | Gateway            | HTTP/WebSocket、SSH、SFTP 和回环端口转发入口                  |
-| Cache              | 可重新生成的镜像代理和构建缓存                                |
+| Image Mirror       | 按允许列表提供可共享的 OCI 镜像和 Feature 拉取缓存             |
+| Build Cache        | 按站点和用户隔离的构建结果与 Feature 成品缓存                  |
 | codespace-proto-go | Gitea 与 Manager 共享的公共业务协议                           |
 
 ```mermaid
@@ -34,13 +35,16 @@ flowchart LR
     M --> K[Kubernetes API]
     K --> P[Runtime Pod]
     P --> A[Agent]
-    A --> D[Dev Container]
+    A --> R[Runtime 内的 Docker 与 BuildKit]
+    R --> D[Dev Container]
     A --> V[PVC]
     W -->|短期票据| A
-    D --> C[Cache]
+    A -->|OCI Feature| IM[Image Mirror]
+    R -->|拉取镜像| IM
+    R -->|构建结果| BC[Build Cache]
 ```
 
-用户流量由 Gateway 直接连接当前 Agent，Manager 只处理控制与授权。Gitea 保存用户意图和结果，Kubernetes 保存运行资源，PVC 保存可恢复的环境数据；进程内缓存均可从这些权威来源重建。
+用户流量由 Gateway 直接连接当前 Agent，Manager 只处理控制与授权。Gitea 保存用户意图和结果，Kubernetes 保存运行资源，PVC 保存可恢复的环境数据；进程内状态均可从这些权威来源重建。
 
 ### 实现验收点
 
@@ -53,7 +57,7 @@ flowchart LR
 
 每个 Gitea 站点使用独立命名空间。每个 Runtime Pod 运行专属 Docker，负责构建和启动 Dev Container。环境模板决定隔离方式：Kata 与 Sysbox 选择带相应隔离标签的 RuntimeClass，Native 使用集群默认 CRI。Native 还可以把 Device Plugin 分配的设备通过 CDI 或手动映射传给主 Dev Container，额外的节点路径由管理员单独授权，见[Native 设备设计](runtime-platform.md#native-设备与-cdi)。
 
-恢复时沿用创建时的配置和实例专属 PVC，保持隔离方式、设备配置及工作区、Docker 和 IDE 数据一致。短期凭据和套接字保存在易失目录。Cache 只存放可以重新生成的加速数据，因此恢复不依赖远程缓存。
+恢复时沿用创建时的配置和实例专属 PVC，保持隔离方式、设备配置及工作区、Docker 和 IDE 数据一致。短期凭据和套接字保存在易失目录。Image Mirror 和 Build Cache 只存放可以重新生成的加速数据，因此恢复不依赖远程缓存。
 
 ### 实现验收点
 
@@ -61,4 +65,4 @@ flowchart LR
 - stop 保留 PVC，resume 使用同一工作区和内部 Docker 数据。
 - Runtime Pod 不获得节点容器运行时套接字或 Kubernetes API 凭据。
 - Native 的扩展资源由 Kubernetes 分配；设备传递和额外节点路径挂载分别遵循模板中的配置与管理员授权。
-- 清空 Cache 不影响已有 Codespace 从 PVC 恢复。
+- 清空 Image Mirror 或 Build Cache 不影响已有 Codespace 从 PVC 恢复。

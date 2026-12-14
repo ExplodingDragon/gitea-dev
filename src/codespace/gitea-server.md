@@ -93,7 +93,7 @@ Gitea 为 create、resume、stop 和 delete 建立带版本的操作。领取、
 
 Gitea 按用途签发 Git/API Token、一次性 Open Code 和 Gateway 会话授权。Open Code 只保存摘要，并在首次成功兑换时由数据库条件删除。Git SSH 私钥由 Runtime 生成并保存在 PVC，Gitea 只接收公钥。个人保存的 Secret 供创建者显式选择；复用要求当前用户具有源仓库写权限且来源不是 Fork PR，手动输入由创建者确认交给当前代码。这个边界保留复用凭据的权限检查，同时让用户可以为本次环境提供独立凭据。
 
-Manager 在 create、resume 或恢复运行材料时取得实例保存的 Secret 值和当前有效的运行期 Token，并写入 Runtime 易失目录。Secret 快照的存储与保留语义见[数据模型](data-model.md#gitea-业务数据)。stop 和 delete 撤销运行期 Token，resume 重新签发。Gitea 配置表达功能开关、Git 传输与主机信任、Gateway HTTPS 要求、操作执行总时限、日志容量和自动停止策略；集群、镜像、RuntimeClass 与 Cache 由 Manager 管理。通信与续租时序由实现维护，使管理员只需选择业务策略，协议协作保持一致，具体见 [Gitea 控制面](rpc-spec.md#gitea-控制面)。
+Manager 在 create、resume 或恢复运行材料时取得实例保存的 Secret 值和当前有效的运行期 Token，并写入 Runtime 易失目录。Secret 快照的存储与保留语义见[数据模型](data-model.md#gitea-业务数据)。stop 和 delete 撤销运行期 Token，resume 重新签发。Gitea 配置表达功能开关、Git 传输与主机信任、Gateway HTTPS 要求、操作执行总时限、日志容量和自动停止策略；集群、镜像、RuntimeClass、Image Mirror 与 Build Cache 由 Manager 管理。通信与续租时序由实现维护，使管理员只需选择业务策略，协议协作保持一致，具体见 [Gitea 控制面](rpc-spec.md#gitea-控制面)。
 
 自动停止的默认时长适用于选择默认模式的新建和已有实例。最小值与最大值只约束保存自定义时长时的输入；已有自定义值和“永不停止”模式按实例设置继续执行，使配置范围调整与用户已保存的运行选择各自明确。
 

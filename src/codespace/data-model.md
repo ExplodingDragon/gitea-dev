@@ -57,11 +57,11 @@ Gitea 使用数字 Codespace ID 作为数据库、RPC、页面与日志的实例
 
 环境模板保存 Dev Container 平台附加配置、完整的出站代理 URL、直连目标和附加 CA，这些内容共同决定工作负载的构建和运行行为，适合由声明资源持续协调。平台附加配置包括 Web IDE、Features 和一份生命周期脚本。Web IDE 保存规范化的镜像引用、镜像声明的提供方标识和原始 `options` 对象；镜像为空表示关闭。新建启用 Web IDE 的模板或修改其 Web IDE 配置时，Manager 校验 OCI 元数据和选项，保留所选标签或显式摘要。创建 Codespace 时，这份配置随完整运行配置进入 `Codespace.Spec.Runtime` 快照。因此模板修改只影响后续创建，已有实例保留原镜像引用与配置；标签指向的内容可以随发布更新，需要固定程序内容时使用显式摘要。镜像格式与更新规则见 [Provider 概览](https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md)。
 
-生命周期脚本以 `build`、`start`、`stop` 参数区分最终镜像构建、每次启动和正常停止。代理需要认证时，用户名和密码使用标准 URL 用户信息表示；管理页面可以读取和编辑完整 URL，因为它本身就是管理员维护的运行配置，运行进程也必须取得同一值。Manager 从运行快照生成 Codespace 自有代理 Secret，Pod 只引用 Secret 键；Cache 的代理配置从组件声明投影到组件已有的 Secret。已有实例在停止、恢复和 Pod 重建后沿用创建时确认的脚本和网络配置。
+生命周期脚本以 `build`、`start`、`stop` 参数区分最终镜像构建、每次启动和正常停止。代理需要认证时，用户名和密码使用标准 URL 用户信息表示；管理页面可以读取和编辑完整 URL，因为它本身就是管理员维护的运行配置，运行进程也必须取得同一值。Manager 从运行快照生成 Codespace 自有代理 Secret，Pod 只引用 Secret 键；Image Mirror 和 Build Cache 的代理配置分别从对应组件声明投影到各自已有的 Secret。已有实例在停止、恢复和 Pod 重建后沿用创建时确认的脚本和网络配置。
 
 提供方镜像通过 OCI 元数据声明身份、协议、选项 Schema、版本和来源，具体格式由 [Provider 开发指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md)维护。Schema 的引用保留在声明内，多架构镜像使用一致的配置语义，使 Manager 可以只读取镜像元数据完成验证。镜像建议只帮助管理员填写地址，官方与第三方提供方使用同一数据模型。
 
-PVC 是环境数据的持久边界。stop 删除运行工作负载并保留 PVC，delete 确认清理后才回收 PVC。Cache 保存可重新生成的性能数据，不属于业务备份。
+PVC 是环境数据的持久边界。stop 删除运行工作负载并保留 PVC，delete 确认清理后才回收 PVC。Image Mirror 和 Build Cache 保存可重新生成的性能数据，不属于业务备份。
 
 块卷初始化事实保存于 CR Status，与已有卷 UID 绑定：空值表示尚未发放格式化许可，`started` 表示已经发放，`ready` 表示文件系统检查并挂载成功。该事实不能从 PVC 中的文件推导，因为格式化可能在创建第一个文件前中断；它随 CR 保留，直到数据删除流程完成。
 
@@ -69,9 +69,9 @@ PVC 是环境数据的持久边界。stop 删除运行工作负载并保留 PVC�
 
 - 不同站点的 Codespace 资源位于不同命名空间。
 - 环境模板只使用 `metadata.name` 作为环境标签，管理页面、站点引用、Manager 声明和 Runtime 快照看到同一名称。
-- 站点通过名称和 UID 引用 Gateway、Cache 与环境模板，同名重建的资源不会自动取得旧授权。
+- 站点通过名称和 UID 引用 Gateway、Image Mirror、Build Cache 与环境模板，同名重建的资源不会自动取得旧授权。
 - 组件配置位于 `CodespaceComponent`，组件凭据位于管理命名空间中由当前组件 UID 拥有的 Secret。
-- 完整代理 URL、直连目标和 CA 可以从环境模板或 Cache 组件审计，运行 Secret 只保存可从对应声明或 Codespace 快照重新生成的环境投影。
+- 完整代理 URL、直连目标和 CA 可以从环境模板或对应缓存组件审计，运行 Secret 只保存可从对应声明或 Codespace 快照重新生成的环境投影。
 - Codespace 创建后拥有独立代理 Secret，模板代理 URL 或 CA 的后续修改不会改变已有环境，Pod 重建继续使用同一快照。
 - 生命周期脚本与环境模板一起进入 Codespace 运行快照；模板后续修改只影响新建实例。
 - Web IDE 的镜像引用、提供方标识和原始 `options` 一起进入 Codespace 运行快照；关闭状态不携带镜像或配置，模板后续修改不会改变已有实例。
@@ -79,7 +79,7 @@ PVC 是环境数据的持久边界。stop 删除运行工作负载并保留 PVC�
 - 标签引用与显式摘要均可保存；官方与第三方 Web IDE 使用同一配置和运行协议，多架构镜像的受支持平台声明一致。
 - CR Spec 表达期望，Status 表达观察结果；平台长期 Secret 和 Gitea Token 不写入 CR，管理员明确配置的代理 URL 则按运行配置保存在模板和实例快照中。
 - 删除 Pod 不会删除 PVC，完成 delete 后不遗留 Codespace 持久资源。
-- Cache 丢失后可以回源，不影响 PVC 中的环境数据。
+- Image Mirror 丢失后可以回源，Build Cache 丢失后可以本地构建，不影响 PVC 中的环境数据。
 - 块卷初始化事实在首次设备写入前持久化，Pod 替换保留这一事实。
 
 ## 标识、并发与清理

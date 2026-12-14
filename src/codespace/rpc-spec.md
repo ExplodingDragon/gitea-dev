@@ -1,20 +1,20 @@
 # RPC 接口
 
-本文定义跨进程职责、安全边界和重试语义。Gitea 与 Manager 的公共接口以 `codespace-proto-go` 为准；Manager、Agent、Gateway、Cache 与 Runtime 命令之间的接口由 `codespace/internal/rpc` 维护。两类接口分别归属跨仓库业务边界和 Codespace 内部运行边界，因此可以独立演进。
+本文定义跨进程职责、安全边界和重试语义。Gitea 与 Manager 的公共接口以 `codespace-proto-go` 为准；Manager、Agent、Gateway、Image Mirror、Build Cache 与 Runtime 命令之间的接口由 `codespace/internal/rpc` 维护。两类接口分别归属跨仓库业务边界和 Codespace 内部运行边界，因此可以独立演进。
 
 ## 服务边界
 
 | 服务                     | 调用方向                | 协议归属             | 职责                                                   |
 | ------------------------ | ----------------------- | -------------------- | ------------------------------------------------------ |
 | `ManagerService`         | Manager → Gitea         | `codespace-proto-go` | Manager 身份、生命周期、运行材料、日志、状态和访问判定 |
-| `ComponentService`       | Gateway/Cache → Manager | Codespace 内部       | 组件配置、访问授权、Agent 票据和 Cache 维护许可        |
+| `ComponentService`       | Gateway、Image Mirror、Build Cache → Manager | Codespace 内部 | 组件配置、访问授权、Agent 票据和两类缓存的维护许可 |
 | `AgentControlService`    | Agent ↔ Manager        | Codespace 内部       | Runtime 命令、结果、心跳和日志                         |
 | `AgentAccessService`     | Gateway ↔ Agent        | Codespace 内部       | Shell、命令、SFTP、HTTP 和回环端口转发                 |
 | `RuntimeEndpointService` | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 管理 HTTP Endpoint                |
 | `RuntimeUSBIPService`    | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 执行受限 USB/IP 客户端操作        |
 | `RuntimeEventService`    | Dev Container → Agent   | Codespace 内部       | 通过本地 Unix socket 上报实例事件，由 Manager 限流并写入日志 |
 
-Gitea 接口只表达 Codespace 业务语义；Kubernetes、Pod 和缓存后端留在 Manager 与内部协议。平台使用同一个二进制交付各组件，但 Manager、Agent、Gateway、Cache 和 Runtime 命令运行在不同进程或 Pod 中，仍需要明确的进程间通信。生成代码和调用端统一使用 Connect v2，通过 HTTP 传输适配器承载 Connect/gRPC，复用双向流、取消、背压、消息限制和 mTLS，避免维护额外的自定义传输格式。身份从请求元数据传入认证上下文，业务方法直接接收和返回 Proto 消息。
+Gitea 接口只表达 Codespace 业务语义；Kubernetes、Pod 和缓存后端留在 Manager 与内部协议。平台使用同一个二进制交付各组件，但 Manager、Agent、Gateway、Image Mirror、Build Cache 和 Runtime 命令运行在不同进程或 Pod 中，仍需要明确的进程间通信。生成代码和调用端统一使用 Connect v2，通过 HTTP 传输适配器承载 Connect/gRPC，复用双向流、取消、背压、消息限制和 mTLS，避免维护额外的自定义传输格式。身份从请求元数据传入认证上下文，业务方法直接接收和返回 Proto 消息。
 
 服务包名中的 `v1` 表达 RPC 大版本。兼容的字段增量沿用当前服务，改变必需业务语义的发布使用新的服务大版本，使调用地址本身确定协议边界。Gitea 与 Codespace 同步采用已发布的公共协议模块。
 
@@ -80,13 +80,21 @@ ManagerService 的请求和响应统一限制为 32 MiB，两端直接使用公�
 
 ## 组件与 Agent
 
-Gateway 和 Cache 分别使用自己的组件证书连接 Manager。控制流持续复用通过认证的连接；组件证书或信任根更新、连接中的证书到期或 Manager 切换时，组件通过新的 HTTP/2 连接重新认证。Gateway 到 Agent 的业务连接独立于这条控制连接。
+Gateway、Image Mirror 和 Build Cache 分别使用自己的组件证书连接 Manager。控制流持续复用通过认证的连接；组件证书或信任根更新、连接中的证书到期或 Manager 切换时，组件通过新的 HTTP/2 连接重新认证。Gateway 到 Agent 的业务连接独立于这条控制连接。
 
 Gateway 在首次连接和重连时上报完整活动状态，Manager 返回配置与 Runtime 路由的完整快照。后续活动确认只携带请求序号和许可时长。Gateway 只接受与当前待确认报告匹配的正时长许可，从报告发出时计算到期时间。这样即使下行配置仍在更新，也能发现上行停报。Gateway 建立用户流前还要取得业务授权和短期 Agent 票据。
 
-Cache 在重连后沿用写入者身份，按发送顺序递增请求序号。心跳与维护请求分别等待确认，只有 Manager 获取或续约写入租约成功后返回的匹配确认才能延长许可。Gateway 和 Cache 的独立配置推送都使用零时长，表示仅更新配置；Agent 的执行响应则用零时长明确撤销操作许可。
+Image Mirror 和 Build Cache 分别以自己的写入者身份每 5 秒上报心跳。Manager 在对应的 30 秒写入租约中记录写入者、配置版本和最新请求序号。组件只接受获取或续约成功且序号匹配的确认，从请求发出时计算许可期限并预留一秒余量。Gateway 和两类缓存的独立配置推送使用零时长，表示只更新配置；Agent 的执行响应则用零时长明确撤销操作许可。
 
-Manager 在发放 Registry 凭据前登记最晚到期时间。维护许可中的 `ReadyAt` 为已有凭据保留完整推送时间，控制流重连或 Leader 切换后仍使用原值。清理时序见[Cache](runtime-platform.md#cache)。
+请求 5 秒未获确认或连接断开时，Registry 在剩余许可内继续服务，失败后间隔一秒重连。原写入者可以通过更高的序号向新 Leader 续租，使进行中的上传得以继续。独立计时器在许可到期时取消访问、上传和清理，即使控制流发送阻塞也能停止读写。明确失去写入权、停用或配置版本变化时，旧实例停止服务。
+
+每个 Registry 使用自己的维护租约，协调凭据发放和清理：
+
+1. Manager 在返回短期凭据前登记最晚到期时间。开始维护后暂停该组件的新凭据发放，将 `ReadyAt` 设为当前时间和已登记到期时间中的较晚者。
+2. 到达 `ReadyAt` 后，组件在固定的 10 分钟窗口内等待活动请求结束、复查存储并清理。重连或 Leader 切换时优先恢复原许可，沿用原截止时间。
+3. 组件报告完成或失败后释放维护许可，记录完成时间并保留凭据到期记录。许可过期同样恢复凭据发放。新维护遵守最短清理间隔，回收规则见[存储与清理](runtime-platform.md#存储与清理)。
+
+申请与完成维护分别按请求序号等待 Manager 确认。取消、超时或断开连接会释放等待记录，迟到的响应只能对应原请求。
 
 Agent 以当前 Codespace CR 和 Pod 身份建立控制流。生命周期命令绑定操作版本，日志使用独立的批量 RPC，避免大量输出阻塞控制命令。Agent 先把执行阶段和结果原子写入 PVC，再向 Manager 上报，重连时复用已经完成的结果。报告中的阶段和结果统一归属 `AgentReport` 的操作版本，Manager 保存结果时保留这一版本。Agent 执行许可从请求发送时间计算，收到零许可立即清除现有许可并取消执行，使撤销不会被先前较长的许可覆盖。诊断日志使用下述内存发送流程，与执行事实的持久化分别处理。
 
@@ -116,7 +124,7 @@ Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再
 
 ### 实现验收点
 
-- Gateway 和 Cache 控制流重连使用新的 mTLS 连接，Manager 核对组件角色与 UID。
+- Gateway、Image Mirror 和 Build Cache 控制流重连使用新的 mTLS 连接，Manager 核对组件角色与 UID。
 - 只有当前请求的有效确认才能续期，独立配置推送及迟到或重复的确认保持原许可期限。
 - Gateway 重连能恢复完整路由，配置存在且 Runtime 列表为空时清空路由，普通心跳保持现有配置。
 - Agent 报告的阶段与结果使用同一操作版本；已经完成的操作返回零许可，Agent 收到零许可后清除旧期限并取消尚在执行的任务。
@@ -140,8 +148,9 @@ Agent 直接在授权目标容器的网络命名空间中创建 TCP socket，再
 - 来源查询共用总期限，单个来源失败不隐藏其他设备；来源关闭会取消对应的短命令并清理设备流，其他来源保持在线。
 - 公共业务类型在公共协议中只有一份定义。
 - `PrepareVolume` 只接受当前身份和操作许可；格式化请求重复调用明确失败，挂载成功确认可重复提交。
-- Cache 许可来自一次成功获取或续约租约的对应确认；发送、等待和服务运行均受许可到期控制。
-- Cache 凭据的到期时间登记成功后才能发放；维护许可的 `ReadyAt` 在控制流重连和 Manager 重启后保持不变。
+- Image Mirror 和 Build Cache 的许可分别来自对应组件一次成功获取或续约租约的确认；发送、等待和服务运行均受对应许可到期控制。
+- 两类缓存分别登记凭据到期时间。重连和 Manager 重启后，已有维护许可的 `ReadyAt` 与截止时间保持不变；维护结束或许可过期后恢复新凭据发放。
+- 心跳确认延迟时，原写入者可在剩余许可内重连续租；阻塞到许可到期时，旧实例停止读写。取消或超时的维护请求不会被后来的确认误判为成功。
 
 ## 操作日志
 

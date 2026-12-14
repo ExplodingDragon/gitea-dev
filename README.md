@@ -10,7 +10,7 @@
 - [Codespace 设计入口](src/codespace/README.md)说明远程开发环境的业务控制面、运行平台、协议、部署要求和测试方式。
 - [Pages 变更说明](pr/page/README.md)用于 Pages 上游审阅和界面截图。
 - [Codespace 变更说明](pr/README.md)用于 Codespace 上游审阅和界面截图。
-- [Codespace README](codespace/README.md)说明运行平台的构建、部署与验证。
+- [Codespace README](codespace/README.md)介绍运行平台的安装、接入和工作区使用。
 - [Proto README](codespace-proto-go/README.md)说明公共协议的生成与发布。
 
 ## 仓库边界
@@ -19,7 +19,7 @@
 | ------------------------------------------ | -------------------------------------------------------------------- |
 | [`gitea`](gitea)                           | Gitea 主服务及 Pages、Codespace 的管理集成                            |
 | [`gitea-page`](gitea-page)                 | Pages 独立 Go 模块与网站服务                                          |
-| [`codespace`](codespace)                   | Manager、Agent、Gateway、Cache、Dev Container、管理界面和 Helm chart |
+| [`codespace`](codespace)                   | Manager、Agent、Gateway、镜像缓存、构建缓存、Dev Container 和管理界面 |
 | [`codespace-proto-go`](codespace-proto-go) | Gitea 与 Manager 共享的 Proto 和 Go 代码                             |
 
 `gitea`、`gitea-page`、`codespace` 和 `codespace-proto-go` 都是独立 Git 仓库，由本仓库以子模块记录对应版本。Gitea 和 Pages 分别构建，通过设计中的内部接口通信。

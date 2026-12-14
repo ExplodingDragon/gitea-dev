@@ -8,9 +8,9 @@
 | -------------------- | ------------------------------------------------------------------------------- |
 | `gitea`              | 业务模型、权限、页面、Manager RPC 和后台任务                                    |
 | `codespace-proto-go` | Gitea 与 Manager 的公共 Proto 和生成代码                                        |
-| `codespace`          | Manager、Gateway、Cache、Agent、内部 Proto、Dev Container、管理 API 与 Vue 前端 |
+| `codespace`          | Manager、Gateway、Image Mirror、Build Cache、Agent、内部 Proto、Dev Container、管理 API 与 Vue 前端 |
 
-公共协议先在 Proto 仓库修改、生成、测试并发布，再更新两个实现仓库的远程依赖。Codespace 内部协议随实现一起生成和测试，并从固定的公共协议依赖读取共享业务类型。Gitea 的业务规则放在 model/service，router 负责请求与响应；Codespace 按控制面、Runtime、Gateway、Cache、Dev Container 和管理界面组织。
+公共协议先在 Proto 仓库修改、生成、测试并发布，再更新两个实现仓库的远程依赖。Codespace 内部协议随实现一起生成和测试，并从固定的公共协议依赖读取共享业务类型。Gitea 的业务规则放在 model/service，router 负责请求与响应；Codespace 按控制面、Runtime、Gateway、Image Mirror、Build Cache、Dev Container 和管理界面组织。
 
 逻辑优先留在拥有该行为的领域。只有多个流程共享同一不变量时才提取接口或公共包，以免单次调用的小函数和空抽象分散主要流程。
 
@@ -21,7 +21,7 @@
 - 每项功能有唯一仓库和领域归属。
 - Router/Handler 不重复实现状态机、权限或事务。
 - 公共与内部 Proto 均可重复生成，Gitea 与 Codespace 使用已发布的公共模块。
-- Gitea 只依赖公共业务协议；Agent、Gateway 与 Cache 的内部协议由 Codespace 项目维护。
+- Gitea 只依赖公共业务协议；Agent、Gateway、Image Mirror 与 Build Cache 的内部协议由 Codespace 项目维护。
 - 接口对应真实替换边界，较长流程按稳定业务阶段组织。
 - 命令层不构造领域内部协作对象；Gateway 的跨包入口只有完整运行流程。
 
@@ -59,8 +59,8 @@ Codespace 仓库的工具版本由模块文件、Makefile 和[持续集成配置
 | `devcontainer`、`internal/devcontainerruntime`、`internal/agent` | 标准配置解析、平台镜像定制、容器生命周期和凭据投递 | [Runtime 与持久数据](runtime-platform.md#runtime-与持久数据) |
 | `internal/webide`、`internal/cluster/web_ide.go`、`providers` | 通用提供方协议、OCI 解析和独立编辑器适配 | [Provider 开发指南](https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md) |
 | `internal/gateway`、`internal/agent`、`internal/runtimecmd` | 路由与连接复用、Docker exec、访问流传输 | [Gateway 与访问](runtime-platform.md#gateway-与访问)、[内部 RPC](rpc-spec.md#组件与-agent) |
-| `internal/component`、`internal/cluster` 组件服务 | Gateway 和 Cache 的控制连接、身份验证、配置下发与许可续期 | [组件与 Agent](rpc-spec.md#组件与-agent) |
-| `internal/cache`、`internal/cluster` 缓存管理 | Registry 本地授权与存储维护、Manager 写入租约和清理许可 | [Cache](runtime-platform.md#cache) |
+| `internal/component`、`internal/cluster` 组件服务 | Gateway、Image Mirror 和 Build Cache 的控制连接、身份验证、配置下发与许可续期 | [组件与 Agent](rpc-spec.md#组件与-agent) |
+| `internal/cache`、`internal/cluster` 缓存管理 | Registry 本地授权与存储维护、Manager 写入租约和清理许可 | [镜像缓存与构建缓存](runtime-platform.md#镜像缓存与构建缓存) |
 | `internal/agent`、`internal/cgroup`、`internal/cluster` 资源采集 | Agent 探测、Kubernetes 采样、来源选择与完整快照上报 | [运行资源统计](runtime-platform.md#运行资源统计) |
 | `internal/logbuffer`、`internal/runtimeevent`、Agent 输出与 Manager 诊断 | 共用脱敏与有界日志缓冲，操作输出和限流事件统一上传 | [操作日志](rpc-spec.md#操作日志) |
 
@@ -78,7 +78,7 @@ Codespace 仓库的工具版本由模块文件、Makefile 和[持续集成配置
 | --------------------- | ------------------------------------------------------- |
 | 单元测试              | 解析、权限交集、状态转换、幂等键和纯函数                |
 | 数据库测试            | 事务、条件更新、唯一约束和迁移                          |
-| 组件集成测试          | RPC 身份、操作领取、Agent 流、Gateway 授权和 Cache 维护 |
+| 组件集成测试          | RPC 身份、操作领取、Agent 流、Gateway 授权和两类缓存维护 |
 | Kubernetes 端到端测试 | CR、PVC、Pod、Leader 切换、隔离运行时、设备、网络和恢复 |
 | 浏览器测试            | 创建确认、列表、详情、日志增量加载和管理界面            |
 | Helm 测试             | RBAC、身份、服务、网络策略以及标签和摘要镜像            |
@@ -94,7 +94,7 @@ Web IDE 端到端验证使用独立的伪提供方镜像，覆盖镜像解析、
 - 状态机覆盖成功、并发更新、过期身份和恢复路径，真实冲突下仍保留各流程负责的事实。
 - Dev Container 测试覆盖标准配置的有效语义，创建、恢复和连接按相应生命周期执行，同一操作的重连与 Pod 替换保持确定结果。
 - 配置和资源测试覆盖保存、更新与依赖变化，实际生成的工作负载符合已确认配置。
-- 访问与 Cache 测试验证传输取消、授权、执行许可和维护边界，失败能够释放对应资源。
+- 访问与缓存测试验证传输取消、授权、执行许可和维护边界，失败能够释放对应资源。
 - 权限测试覆盖对象 ID 篡改、跨用户、跨站点和凭据重放。
 - 前端测试在项目支持的浏览器中稳定，不依赖精确计时。
 - 本地和自动化使用相同的公开测试入口。
@@ -116,11 +116,11 @@ Docker 持久化测试复用 Agent 的 Docker 启动与 PID 1 监督入口，使
 - 测试开始前检查集群 API、所选 RuntimeClass 或默认 CRI、StorageClass、镜像和凭据；Native 还检查测试设备资源与 CDI 定义。
 - 测试集群在执行期间由本轮测试安装的 Manager 控制面协调。
 - 每种支持的隔离模式完成 create、stop、resume、delete 和访问验证。
-- Gateway 与 Cache 运行时切换 Manager Leader，验证原 Registry 写入者能向新 Leader 续租；另行验证 Pod 删除和缓存丢失后的恢复。
+- 停用构建缓存时，镜像缓存仍持有有效写入租约。重新启用构建缓存并切换 Manager Leader 后，两个 Registry 分别以原身份续租。Gateway 通过自己的控制连接恢复路由和访问授权。
 - Runtime Pod 内通过生产 Docker 启动和 PID 1 监督流程验证数据恢复，并执行 Dev Container 官方场景。
 - Runtime 内的测试结果在场景结束时立即输出，失败信息保留到外层测试日志。
 - 诊断请求使用有限期限，保存可取得的 Pod 状态、日志及节点运行时证据，并继续清理测试资源。
-- S3 Cache 使用隔离的 S3 兼容服务完成写入、读取和清理验证。
+- 工作区创建时通过镜像缓存拉取 OCI Feature，向构建缓存发布成品镜像和 BuildKit 缓存。使用独立的 S3 兼容服务验证构建缓存的读写和清理。
 - 测试协议服务只实现端到端场景需要的 Gitea 行为，Manager 仍通过公开协议和真实网络连接访问它。
 - 测试结束后自动确认没有孤立资源。
 - Kata 验证首次块卷初始化，以及替换 Pod 后检查并挂载原文件系统的数据恢复行为。
