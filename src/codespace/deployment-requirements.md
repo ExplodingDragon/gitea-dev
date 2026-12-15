@@ -31,7 +31,9 @@ Kata 的容器运行时处理器需要启用 `privileged_without_host_devices=tr
 
 Kata 与 Sysbox 分别按官方文档安装，并先在专用节点池使用平台镜像和目标 StorageClass 完成真实 Pod 验证。Native 节点需要验证默认 CRI 能够运行平台所需的嵌套 Docker，并为模板需要的资源安装 Device Plugin。选择 CDI 传递时，准备节点 CDI 定义及 Runtime 所需的设备、挂载和 hook 依赖；选择手动映射时，验证声明路径与设备权限即可。设备选择和路径边界见[Native 设备设计](runtime-platform.md#native-设备与-cdi)。每个 Codespace 使用独立 PVC，StorageClass 需要适配所选运行方式、节点和扩容策略。
 
-三种运行方式都需要支持 TUN/TAP 和网络命名空间。Kata 使用来宾内核的设备，Sysbox 和 Native 从节点挂载 `/dev/net/tun`。Agent 还需要访问内部容器的网络命名空间，才能在正确的容器内建立端口转发。部署时分别验证主容器和 Compose 辅助服务，避免把 Agent 自身的回环服务当作应用。设备和权限的用途见[容器网络实验](runtime-platform.md#容器网络实验)。
+三种运行方式都需要支持 TUN/TAP 和网络命名空间。Kata 使用来宾内核提供的设备，Sysbox 和 Native 从节点挂载 `/dev/net/tun`。Agent 启动时以运行时身份检查设备，因此部署时还要用普通用户验证能否接入已分配的接口。设备权限和接口归属见[容器网络实验](runtime-platform.md#容器网络实验)。
+
+端口转发要求 Agent 可以进入目标容器的网络命名空间。分别在主容器和 Compose 辅助服务中启动回环服务并核对响应，才能确认访问的是目标容器，而不是 Agent 自身的服务。
 
 ### 实现验收点
 
@@ -41,7 +43,8 @@ Kata 与 Sysbox 分别按官方文档安装，并先在专用节点池使用平�
 - Kata 与 Sysbox 创建的 PVC 分别采用块模式与文件系统模式。
 - Native 使用默认 CRI 和文件系统 PVC，已分配设备通过所选 CDI 或手动映射进入主 Dev Container，配置的远程用户可以实际访问设备；节点路径与管理员授权一致。
 - Kata 的运行时处理器启用 `privileged_without_host_devices=true`，特权容器的可见设备符合来宾隔离要求。
-- 主容器在创建和恢复后都可使用 TUN/TAP。SSH 反向转发可以在主容器内分配并访问动态端口，停止 Runtime 后释放监听和连接。
+- 工作区创建和恢复后，主容器的普通用户都能接入分配给自己的 TAP 接口。
+- SSH 反向转发可以在主容器内分配并访问动态端口，停止 Runtime 后释放监听和连接。
 - Runtime 内 Docker 可用，并且无法访问节点容器运行时或 Kubernetes API 身份。
 - 在主容器和 Compose 辅助服务中分别验证 IPv4 和 IPv6 回环访问；容器重建后转发指向新的网络命名空间。
 - Runtime Pod 按模板声明 CPU、内存请求及可选上限，设备数量由 Device Plugin 分配；PVC 按模板申请容量，实际可用空间和容量约束由存储实现提供。

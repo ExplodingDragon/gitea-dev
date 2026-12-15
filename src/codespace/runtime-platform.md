@@ -156,14 +156,19 @@ Native Runtime Pod 以 root 运行，使用 dockerd 所需的固定 capability�
 
 ### 容器网络实验
 
-主 Dev Container 在自己的网络命名空间内进行网络实验。TUN/TAP 使用字符设备 `/dev/net/tun`，veth 和网桥使用各自的内核网络功能。Sysbox 和 Native 从节点挂载 TUN 字符设备，Kata 使用来宾内核提供的设备。Agent 在启动 Docker 前打开字符设备 `10:200` 并查询 TUN/TAP 支持情况。veth、网桥和具名网络命名空间需要在目标环境中分别验证。
+网络实验在主 Dev Container 所在的网络命名空间中进行。TUN 传输 IP 包，TAP 传输以太网帧，两者共用字符设备 `/dev/net/tun`。Agent 在启动 Docker 前打开字符设备 `10:200`，确认驱动可用。
+
+创建接口需要网络管理权限。管理员将接口分配给普通用户后，应用可以用该用户的身份接入接口。内核分别检查设备文件的读写权限和接口归属，因此 Agent 在 Kata 中新建 `/dev/net/tun` 时显式设置权限为 `0666`，避免进程的权限掩码阻止普通用户接入。Sysbox 和 Native 从节点挂载设备，权限由节点管理。
+
+虚拟接口、网桥和路由属于网络命名空间。恢复工作区时会新建网络命名空间，需要固定拓扑的项目可通过 `postStartCommand` 或启动服务重建。虚拟 CAN、VLAN 和网络延迟模拟等实验所需的[内核功能](https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#container-network-experiments)由管理员按需准备。
 
 Docker 为主容器添加 `NET_ADMIN`、`NET_RAW` 和 `SYS_ADMIN`，以支持网络配置、原始套接字和具名网络命名空间所需的挂载。默认的 Docker AppArmor 配置会阻止该挂载，因此主容器默认使用 `apparmor=unconfined`；仓库指定的 AppArmor 配置优先。外层 Runtime 负责工作区隔离，节点与 CNI 负责执行网络访问策略。
 
 #### 实现验收点
 
-- 三种运行方式下，主容器均能访问字符设备 `10:200`，具备权限的用户可以在创建和恢复后建立 TUN/TAP 与具名网络命名空间。
-- Dockerfile 和 Compose 主服务使用相同的 TUN 配置，与目标路径冲突的挂载在创建时报告错误；辅助服务沿用仓库配置。
+- 三种运行方式下，创建和恢复后均能在主容器的具名网络命名空间内创建 TUN/TAP，普通用户程序可通过分配给自己的 TAP 接口双向收发以太网帧。
+- 仅具备基础网络能力的内核可以正常启动工作区，额外的实验设备由项目按需创建。
+- 直接使用镜像、用 Dockerfile 构建或使用 Compose 时，主容器均保留一条可读写的 `/dev/net/tun` 映射。重复的同设备映射合并，与目标路径冲突的挂载在创建时报告错误；辅助服务沿用仓库配置。
 
 ### 授权环境与平台命令
 
