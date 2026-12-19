@@ -12,7 +12,7 @@
 - [公开访问、自定义域名与 HTTP/HTTPS](pages/access-and-domains.md)
 - [证书管理与部署](pages/certificates.md)
 - [生命周期与故障恢复](pages/lifecycle.md)
-- [数据、Pages 本地架构与验证](pages/data-and-validation.md)
+- [数据模型与运行配置](pages/data-and-validation.md)
 
 ---
 

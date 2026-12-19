@@ -1,7 +1,5 @@
 # 工程入口与验证
 
-Gitea 保存仓库选择的内容和配置，独立运行的 Pages 进程负责把内容提供给访客。两端通过[内部接口](communication.md)交换站点信息、TAR.GZ 和部署结果。这样，即使 Gitea 暂时不可用，Pages 仍能从本机读取已经部署的网站。
-
 ## 仓库与启动方式
 
 | 位置 | 用途 |
@@ -10,7 +8,7 @@ Gitea 保存仓库选择的内容和配置，独立运行的 Pages 进程负责�
 | `gitea-page/` | 独立 Go 模块 `gitea.dev/page`，程序入口为 `cmd/main.go`。 |
 | `src/pages/` | Pages 设计与验收标准，由外层仓库的 `main` 维护。 |
 
-先在 Gitea 管理页面创建实例，把一次性令牌填入 [Pages YAML](data-and-validation.md#gitea-配置pages-yaml-与数据根目录) 的 `gitea.token`。在 `gitea-page/` 执行：
+先在 Gitea 管理页面创建实例，把只显示一次的实例令牌填入 [Pages YAML](data-and-validation.md#gitea-配置pages-yaml-与数据根目录) 的 `gitea.token`。在 `gitea-page/` 执行：
 
 ```sh
 make build
@@ -29,8 +27,8 @@ make build
 | 代码位置 | 职责与原因 |
 | --- | --- |
 | `models/pages` | 管理[五张表](data-and-validation.md#gitea-数据表)及分页、关联查询。以已登记地址的实例为起点关联当前报告，尚未上报的实例也能计入部署进度。 |
-| `modules/setting`、`modules/pages` | 读取实例共用的配置，检查归档并通过 Gitea 存储接口访问成品，统一不同发布来源的格式与限额。 |
-| `services/pages` | 处理站点、版本、域名与实例。网页、API、Actions 和计划任务共用[版本写入规则](publishing.md)，避免并发操作覆盖新的仓库选择。 |
+| `modules/setting`、`modules/pages` | 启动时由 `modules/setting` 校验配置；`modules/pages` 将 Git 目录转为网站归档，统一检查各来源的 TAR.GZ，并通过 Gitea 存储接口访问成品。 |
+| `services/pages` | 处理站点、版本、域名与实例。各来源共用[成品提交与版本操作](publishing.md#同步提交版本恢复删除与保留)，按仓库串行处理版本切换和对象清理，避免误删刚被选用的内容。 |
 | `routers`、`templates`、`web_src` | 检查请求权限，解析输入，按[地址和实例](communication.md#仓库与全局管理页面状态)展示结果。单仓库详情按权限补充当前版本，批量仓库查询沿用通用转换逻辑。 |
 
 同步查询先按更新时间与仓库 ID 取一页，再批量读取这一页的仓库、所有者、版本与域名。这样关联表的行数不会改变分页边界，查询次数也不会随一页中的站点数逐项增加。
@@ -51,7 +49,7 @@ make build
 
 - 全量分页和补查都完成后才替换本机记录；增量查询中断时保留上次完整处理的游标。
 - 同一仓库串行部署，排队期间的多次更新合并处理；重启后能继续尚未完成的任务。
-- 下载、展开或监听器检查失败时，原有路由保持有效；默认地址和自定义地址分别确认可用性。
+- 下载或展开失败时保留仍符合当前配置的旧内容；默认地址和自定义地址分别确认可用性。
 
 ## 验证入口
 
