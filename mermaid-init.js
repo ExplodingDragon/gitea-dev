@@ -3,37 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 (() => {
-    const darkThemes = ['ayu', 'navy', 'coal'];
-    const lightThemes = ['light', 'rust'];
+    if (!document.querySelector('.mermaid')) return;
 
-    const classList = document.getElementsByTagName('html')[0].classList;
+    const root = document.documentElement;
+    const isDark = () => root.matches('.ayu, .navy, .coal');
+    const dark = isDark();
+    mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'default' });
 
-    let lastThemeWasLight = true;
-    for (const cssClass of classList) {
-        if (darkThemes.includes(cssClass)) {
-            lastThemeWasLight = false;
-            break;
-        }
-    }
-
-    const theme = lastThemeWasLight ? 'default' : 'dark';
-    mermaid.initialize({ startOnLoad: true, theme });
-
-    // Simplest way to make mermaid re-render the diagrams in the new theme is via refreshing the page
-
-    for (const darkTheme of darkThemes) {
-        document.getElementById(darkTheme).addEventListener('click', () => {
-            if (lastThemeWasLight) {
-                window.location.reload();
-            }
-        });
-    }
-
-    for (const lightTheme of lightThemes) {
-        document.getElementById(lightTheme).addEventListener('click', () => {
-            if (!lastThemeWasLight) {
-                window.location.reload();
-            }
-        });
-    }
+    // Mermaid renders colors into the SVG. Follow the active theme, not the picker button IDs.
+    new MutationObserver(() => {
+        if (isDark() !== dark) window.location.reload();
+    }).observe(root, { attributeFilter: ['class'] });
 })();
