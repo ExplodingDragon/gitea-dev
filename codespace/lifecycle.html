@@ -156,149 +156,69 @@
                 <div id="content" class="content">
                     <main>
                         <h1 id="生命周期"><a class="header" href="#生命周期">生命周期</a></h1>
-<p>Gitea 保存用户可见的主状态和当前操作，Manager 负责让 Kubernetes 资源收敛，Agent 负责 Runtime 内的执行。操作版本贯穿三者，使网络重试、进程重启和 Leader 切换不会产生第二条执行链。</p>
+<p>Gitea 保存用户看到的状态和要执行的操作，Manager 对照这些操作管理平台资源，Agent 执行容器内任务。三者用操作版本识别同一次请求，使重试和迟到的结果不会覆盖用户已经提交的新选择。</p>
 <h2 id="状态与操作"><a class="header" href="#状态与操作">状态与操作</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>主状态</th><th>含义</th><th>有操作时的类型</th></tr></thead><tbody>
-<tr><td><code>creating</code></td><td>已确认创建，环境尚未可用</td><td>create</td></tr>
-<tr><td><code>running</code></td><td>Runtime 已就绪</td><td>stop</td></tr>
-<tr><td><code>stopped</code></td><td>持久数据保留，Runtime 已停止</td><td>resume</td></tr>
-<tr><td><code>deleting</code></td><td>正在确认平台资源清理</td><td>delete</td></tr>
-<tr><td><code>failed</code></td><td>create 已确定无法完成</td><td>无；允许 delete</td></tr>
+<div class="table-wrapper"><table><thead><tr><th>业务状态</th><th>当前操作及含义</th></tr></thead><tbody>
+<tr><td><code>creating</code></td><td><code>create</code> 排队或执行中。</td></tr>
+<tr><td><code>running</code></td><td>已成功启动；停止排队或执行时仍保持此状态，并记录 <code>stop</code>。</td></tr>
+<tr><td><code>stopped</code></td><td>工作区已保留；恢复排队或执行时仍保持此状态，并记录 <code>resume</code>。</td></tr>
+<tr><td><code>deleting</code></td><td>已提交 <code>delete</code>，等待清理完成。</td></tr>
+<tr><td><code>failed</code></td><td>创建失败或平台清单确认实例缺失，保留诊断记录。</td></tr>
 </tbody></table>
 </div>
-<p>操作创建时间大于零表示存在操作；开始时间为零表示 queued，否则表示 running。操作完成后写入新的主状态并清空触发来源和操作时间。操作类型与阶段由主状态和时间唯一推导，不在数据库中保存第二份相同事实。</p>
-<p>每个新意图增加操作版本。领取、续期、日志和最终提交需要匹配 Codespace、Manager、操作类型与当前操作版本。create 或 resume 成功后，Gitea 另行记录建立当前 Runtime 的运行实例版本；running 状态的 Metadata 和 Endpoint 必须匹配该版本。这样 stop 入队后即使当前操作版本已经增加，也不会把旧 Runtime 的 Metadata 错判为新操作结果。数据库写入同时比较读取时的主状态、两个版本和操作阶段，只有仍为当前状态时才生效。delete 可以用更高版本替代进行中的 create、resume 或 stop，因为它代表用户的最终清理意图；其他冲突操作返回当前状态。</p>
-<p>用户活动代数独立保护活动递增和自动停止取消，Manager 的操作完成则只比较生命周期快照。这样打开 Endpoint 与 stop 完成并发发生时，活动请求保持环境的既定主状态，stop 也保留已经记录的活动代数。</p>
+<p>状态和当前操作一起决定允许的动作。比如 <code>stopped</code> 且已有 <code>resume</code> 时，用户可以在领取前取消恢复，而不能再排入第二次恢复。停止请求也不会立即把状态改为 <code>stopped</code>，因为平台仍需确认旧 Pod 已经终止。实例标识与版本的区别见<a href="data-model.html#%E6%A0%87%E8%AF%86%E5%B9%B6%E5%8F%91%E4%B8%8E%E6%B8%85%E7%90%86">数据模型</a>。</p>
 <h3 id="实现验收点"><a class="header" href="#实现验收点">实现验收点</a></h3>
 <ul>
-<li>一个 Codespace 同时最多有一个有效操作。</li>
-<li>同一持久行能够唯一推导操作类型和 queued/running 阶段。</li>
-<li>日志、Runtime 信息和最终结果只接受当前操作版本。</li>
-<li>running 状态的 Runtime 信息只接受持久化的运行实例版本，stop 完成后清零。</li>
-<li>并发状态写入只有一个能够匹配读取时的生命周期快照。</li>
-<li>用户活动递增和 Manager 操作完成分别按各自的条件更新生效。</li>
-<li>重复提交相同意图保持幂等，不增加操作版本。</li>
+<li>同一实例最多有一个当前操作；重复提交进行中的删除返回当前删除状态。</li>
+<li>取消尚未领取的恢复后，实例回到没有待办操作的 <code>stopped</code>。</li>
+<li>迟到的操作结果不会改变已经推进的状态或重新发布旧入口。</li>
 </ul>
-<h2 id="创建"><a class="header" href="#创建">创建</a></h2>
-<pre class="mermaid">sequenceDiagram
-    participant U as 用户
-    participant G as Gitea
-    participant M as Manager Leader
-    participant K as Kubernetes
-    participant A as Agent
-    U-&gt;&gt;G: 确认提交、环境、权限和 Secret
-    G-&gt;&gt;G: 事务创建 Codespace 与 create 操作
-    M-&gt;&gt;G: 领取 create
-    M-&gt;&gt;K: 持久化 CR、站点与 Codespace ID、操作输入
-    M-&gt;&gt;M: 授予当前操作执行许可
-    M-&gt;&gt;K: 创建 PVC 和 Runtime Pod
-    A-&gt;&gt;M: 建立控制流并执行初始化
-    M-&gt;&gt;G: 上报日志、Runtime 信息和结果
-    G--&gt;&gt;U: running
-</pre>
-<p>Gitea 先锁定目标提交，再在同一数据库事务中校验用户、仓库、环境标签、Dev Container 配置和授权，并创建 Codespace 与 queued 操作。Manager 领取后按 Site UID 与数字 Codespace ID 持久化 CR 和操作输入，再授予本地执行许可。Agent 完成工作区、Dev Container 和 SSH、SFTP 等基础访问能力后发布 ready，Manager 上报完整访问地址并提交 create 结果。Web IDE 是附加服务，它的启动或重启不参与 Codespace 主状态判断；Endpoint 的发布条件见<a href="runtime-platform.html#web-ide-%E4%BA%A4%E4%BB%98%E4%B8%8E%E5%90%AF%E5%8A%A8">Web IDE 交付与启动</a>。Gitea 完成 create 时校验当前运行 Token，并把当前操作版本保存为运行实例版本；Metadata 是可以重建的缓存，因此缓存写入延迟或丢失不会让已经完成的 Runtime 永久卡在 creating。</p>
-<p>Manager 在持久接受操作后立即把操作已接收的日志入队，并随着 PVC、Pod 的状态变化记录简短进度；调度失败或容器等待时使用 Kubernetes 的原因代码说明等待位置。这样页面从基础设施创建阶段就有可读日志，而不必等到 Agent 开始编译环境。Agent 收到操作后先记录证书和容器引擎准备，再记录工作区准备等执行阶段和命令输出。两种来源统一由 Manager 异步上传，日志接收和网络发送都与资源创建分离。</p>
-<p>日志使用有界内存，少量缺失属于诊断信息的可接受代价；实际执行结果仍由持久化的生命周期事实确定。Agent 执行结束后独立保留最多 5 秒尾部上传时间；Manager 对停止、删除和失败操作保留最多 5 秒尾部发送时间，结果提交与资源清理继续推进。创建或恢复成功后保留事件发送能力，使实例内脚本与 Provider 能报告后续诊断。具体批次、限流、丢失与重试语义见<a href="rpc-spec.html#%E6%93%8D%E4%BD%9C%E6%97%A5%E5%BF%97">操作日志协议</a>。</p>
-<p>环境模板的调试开关保存到新建 Codespace 的运行快照，后续恢复沿用该快照。开启时，Manager 在状态变化及资源删除前先采集 Pod、PVC、节点状态和相关事件，再读取普通容器与 init 容器的当前及上一次运行日志；同阶段状态未变化时通过进程内记录跳过重复采集，Manager 重启后可以重新采集，整次采集共用两秒预算。先记录资源状态是为了在节点日志接口缓慢或不可用时，仍能留下调度和终止原因。每个日志请求最多读取最后 200 行、64 KiB，事件保留最近 20 条。</p>
-<p>Agent 在内部容器回滚前采集退出状态及标准输出、错误输出尾部，使 systemd 等容器内初始化错误进入同一操作日志。每个容器请求最后 200 行，整次日志正文最多 64 KiB，与状态查询共用两秒预算。Manager 的 Pod 日志反映外层运行情况，Agent 的 Docker 日志反映内部容器运行情况，两者共用凭据脱敏规则；字节截断或读取中断时仅输出已确认完整的边界行，避免泄露无法匹配脱敏规则的凭据片段。采集失败只记录说明，资源清理继续执行。</p>
-<p>输入和权限错误在持久化前返回。Manager 领取后若发现环境授权、运行设置或持久化操作身份存在确定性错误，会使用 Codespace ID 和当前操作版本提交失败；尚未创建 CR 的 create 也能直接进入 failed。已经产生的局部 CR 使用同一操作版本进入清理：create 删除局部资源，resume 停止已启动资源并保留工作区。Gitea 保留 Manager 归属，直到完整清单确认实例消失后解除。采用同一最终提交接口的原因是 Gitea 仍是业务状态的唯一权威，而清理需要能够独立重试。</p>
-<p>块卷首次初始化由 Manager 先持久化格式化开始状态，再授权当前 Pod；Agent 完成 ext4 检查和挂载后确认就绪。初始化结果未知时保留数据，避免重复 create 或 Pod 重建把旧数据当成空卷。</p>
+<h2 id="创建与恢复"><a class="header" href="#创建与恢复">创建与恢复</a></h2>
+<p>Gitea 核对用户确认的创建方案，在一个事务中保存实例、授权关系和初始操作。Manager 领取后保存运行配置，创建工作区卷和 Runtime Pod。Agent 准备仓库、启动开发容器并发布访问目标。Manager 先报告就绪信息，再提交成功结果；Gitea 以最终结果更新业务状态，日志上传和展示缓存不作为成功凭证。</p>
+<p>恢复在原卷上启动新的 Pod，使用已有工作区和保存的容器状态。首次创建与恢复都要准备本次凭据，在主容器可用且 Git 配置完成后执行模板 <code>start</code>。仓库命令与镜像定制的执行时机见 <a href="runtime-platform.html#dev-container-%E9%85%8D%E7%BD%AE%E4%B8%8E%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F">Dev Container 配置与生命周期</a>。</p>
+<p>运行平台区分基础访问目标和可选的 Web IDE。程序镜像挂载成功后，即使 Provider 在容器内启动失败，平台也会记录原因，并在其他访问条件满足后将环境标为就绪。创建确定失败时清理本次创建的资源；恢复失败时则停止本次启动的资源并保留原工作区，以便修正问题后再次恢复。</p>
 <h3 id="实现验收点-1"><a class="header" href="#实现验收点-1">实现验收点</a></h3>
 <ul>
-<li>创建确认、授权和任务入队位于同一数据库事务。</li>
-<li>同一站点的一个 Codespace ID 只对应一组 CR/PVC，执行前已持久化当前操作输入。</li>
-<li>外部访问别名由 CR UID 生成；发布地址前核对当前运行目标。</li>
-<li>页面在 create 完成前可以按偏移读取日志，成功后状态为 running。</li>
-<li>页面在 Agent 启动前可看到 Manager 的操作接收、PVC 和 Pod 进度；Agent 启动后可看到容器引擎、工作区准备及命令输出。</li>
-<li>调试开启时，回滚前的内部容器日志包含可用的原始错误；TTY 与非 TTY 输出均可读取，采集超时或失败不阻断清理。</li>
-<li>模板调试设置只影响之后创建的 Codespace；Manager 优先记录资源状态与事件，日志读取中断时保留完整行和失败原因。</li>
-<li>Gitea 日志上传短暂失败时，Manager 发送层重试同一批次，Agent 继续执行；队列满或日志排空期限到达也能完成生命周期结果提交。</li>
-<li>create 完成不依赖展示缓存是否命中，running 后只展示与运行实例版本匹配的 Runtime 信息。</li>
-<li>格式化授权先于设备写入持久化，同一卷不会因初始化响应丢失获得第二次格式化许可。</li>
-<li>create 被确定拒绝时进入 failed，局部 CR 最终被删除；完整清单确认清理后 Gitea 解除 Manager 归属。</li>
+<li>多个 Manager 并发领取只产生一个绑定，重复获取同一操作不会新建第二组资源。</li>
+<li>创建和恢复都先保存就绪目标，再报告启动成功；Web IDE 缺失时，仍能使用可用的 SSH 入口。</li>
+<li>创建失败进入 <code>failed</code>；恢复失败回到 <code>stopped</code>，原卷中的修改保留。</li>
 </ul>
 <h2 id="运行与访问"><a class="header" href="#运行与访问">运行与访问</a></h2>
-<p>running 状态下，Agent 向 Manager 发布当前 Pod 身份、访问目标和 Endpoint；Gateway 在每次连接前复核 Gitea 权限并取得短期票据。用户活动更新最后活动时间，用于自动停止；组件心跳和后台状态检查不计为用户活动。</p>
-<p>SSH 反向转发由发起请求的 SSH 会话管理。取消监听时，已建立的连接可以继续传输；断开会话时，Gateway 释放该会话的全部转发。这样同一工作区内的其他会话可以独立使用端口。</p>
-<p>Runtime 信息是可重建的展示数据。暂时失联会让访问入口显示不可用，但不会把 running 推测为 stopped 或 failed。当前操作可能已经是 stop，而 Runtime 信息仍通过运行实例版本指向 stop 前的 create 或 resume；只有 stop 完成后才清除该身份。</p>
+<p>Manager 上报访问地址、工作目录和启动阶段。Gitea 在启动期间校验当前操作版本，在 <code>running</code> 期间校验运行实例版本。即使启动结果尚在传输，匹配当前启动且已经就绪的入口也能用于访问。上报信息过期时，需要实时校验的访问暂不可用，业务状态仍由操作结果或完整清单决定。</p>
+<p>Gateway 通过 Manager 请求 Gitea 校验私有访问身份或公开端口的可见性，再凭短期票据直连 Agent。SSH 和通过身份验证的浏览器连接计入实例活动；工作区浏览器会话的续期还要求匹配具体会话。普通转发端口的请求不会给 Web IDE 会话续期。连接复核和中断处理见 <a href="runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>。</p>
 <h3 id="实现验收点-2"><a class="header" href="#实现验收点-2">实现验收点</a></h3>
 <ul>
-<li>私有 Endpoint、Web IDE、SSH 和 SFTP 均需要当前用户授权。</li>
-<li>公共 Endpoint 仍需匹配当前 Runtime 和 Endpoint 声明。</li>
-<li>后台心跳不会延后自动停止。</li>
-<li>Runtime 信息过期不改变主状态。</li>
-<li>生命周期操作版本变化不会让旧 Runtime 获得新实例身份。</li>
-<li>Web IDE 初始化或启动提交失败时，访问目标保留 SSH 和 SFTP，Codespace 保持 running；Endpoint 发布后编辑器暂时退出时，原入口保持不变并在提供方重启成功后恢复连接。</li>
-<li>取消反向监听后，已建立的连接仍可收发数据；断开 SSH 会话只释放该会话的转发。</li>
+<li>仅与当前启动或运行实例匹配的就绪信息可用于授权，旧 Pod 的票据不能用于新目标。</li>
+<li>断开一次浏览器或 SSH 访问只释放对应连接，其他会话可继续工作。</li>
+<li>匿名访问公开端口和后台心跳均不会代替工作区用户活动。</li>
 </ul>
 <h2 id="停止恢复与自动停止"><a class="header" href="#停止恢复与自动停止">停止、恢复与自动停止</a></h2>
-<p>stop 定向到已分配的 Manager。Manager 撤销路由和运行期凭据、停止 Runtime Pod 并保留 CR/PVC，确认完成后 Gitea 进入 stopped。resume 复用 CR、PVC 和已确定的环境配置，保持外部访问别名，创建具有新 Pod UID、Agent 身份和访问目标版本的 Pod。</p>
-<p>停止时，Agent 在模板 <code>stop</code> 命令结束后撤销访问目标，关闭工作区内的监听和连接，再停止容器。恢复会启动新的 Runtime，用户通过新的 SSH 会话建立转发，使每次访问都使用当前授权。</p>
-<p>集群维护时，Manager 管理员可以直接停止单个 Runtime。该操作使用当前 Runtime UID 和 Pod UID 核对目标，随后复用同一停止流程并保留 PVC；Gitea 通过已有资源清单观察到 stopped，不会产生一条与用户 stop 并行的生命周期操作。采用本地维护入口的原因是它服务于集群维护，而用户可见状态仍由 Gitea 的单一状态机维护。</p>
-<p>首次创建由 init 后进入 start。恢复时，Agent 先在宿主工作区重新执行 <code>initializeCommand</code>，成功后再启动原有容器并执行 <code>postStartCommand</code>；<code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 只在首次创建执行。宿主初始化先于容器启动，是因为它可能准备 Compose 文件、凭据或本地挂载，失败时保持环境停止可以避免启动一套缺少前置条件的容器。环境标签使用创建后不可修改的模板名称，仅用于首次调度；已有 Codespace 使用创建时保存的运行配置，后续更新或删除模板不改变其已保存配置。自动停止通过普通 stop 操作实现，因此具有相同版本、清理和恢复行为。</p>
-<p>环境模板生命周期脚本在每次受控启动和停止中使用同一份快照。首次创建和恢复都在主容器启动前准备完整 CA 信任、本次授权环境文件及 systemd 公共服务配置，使镜像入口具备所需信任、systemd 服务首次启动时能读取本次授权；<code>EnvironmentFile</code> 用于服务进程，不修改 PID 1 自身的环境，具体规则见<a href="runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>和<a href="runtime-platform.html#%E6%8E%88%E6%9D%83%E7%8E%AF%E5%A2%83%E4%B8%8E%E5%B9%B3%E5%8F%B0%E5%91%BD%E4%BB%A4">授权环境与平台命令</a>。容器启动后共用主容器准备流程，完成远程用户的凭据权限、设备环境、平台命令和 Git 配置，再执行模板 <code>start</code>，使脚本能够使用本次授权、Git 访问和已分配设备；脚本成功后继续标准 Dev Container 生命周期并发布访问入口。</p>
-<p>首次创建失败时，容器引擎统一清理本次创建的容器和 Compose 资源；恢复失败则停止本次已启动的容器并保留工作区，供后续恢复使用。清理沿用操作的取消信号并设置有限期限，返回时保留执行错误与清理错误。操作取消会中断容器清理请求，随后由 Agent 停止专属 Docker，确保有限的进程关停时间用于结束实际写入者。Docker、Agent 与 Pod 的关停期限和释放顺序见<a href="runtime-platform.html#%E8%BF%9B%E7%A8%8B%E4%B8%8E%E9%9A%94%E7%A6%BB">进程与隔离</a>。</p>
-<p>普通 stop 在停止容器前执行 <code>stop</code>，随后与 delete 共用访问连接关闭和容器停止流程。停止容器最多等待一分钟，并响应操作取消。脚本和 Agent 执行错误保留在日志中，控制器继续停止并删除 Pod。Stop/Delete 的最终结果由实际资源状态决定：确认 Pod 停止并删除后完成 Stop，确认 PVC 也已删除后完成 Delete，使 Gitea 的操作结果与资源状态一致。容器已经停止或不存在时直接采用已观察到的停止事实，因为此时没有可以执行容器内脚本的进程。</p>
-<p>宿主 <code>initializeCommand</code> 使用独立进程组，取消时结束命令及其同组子进程，并限制输出管道的收尾时间。容器内同步命令在输出结束后继续核对 Docker exec 的实际退出状态，因为关闭标准输出不代表进程已经完成。只有进程退出且退出码成功，生命周期阶段才记录完成。</p>
-<p>Manager 通过活动代数判断自动停止设置的新旧，设置同步与自动停止响应采用同一更新规则。较新的用户活动会重新开始空闲观察；重复收到相同设置保留已有空闲计时，延迟到达的旧设置也不会覆盖较新的活动，保证网络重试不改变用户的空闲期限。</p>
-<p>Manager 的 <code>InfrastructureReady</code> 条件只描述 PVC、Pod 和运行时身份等 Kubernetes 基础设施是否准备完成，Agent 是否能够接受访问则由独立的访问目标状态表示。停止过程中，Pod 仍存在且 kubelet 尚未确认进程退出时使用 <code>WriterUnconfirmed</code> 保留诊断；Pod 已终止或确认不存在后，控制器清除该过渡条件、清空 Pod 和访问目标，并写入当前代的 <code>Stopped=True</code>。这样进程重启、Pod 被外部删除或状态上报延迟都会自动收敛到同一个停止事实，管理页面不需要人工确认历史状态。</p>
+<p>Manager 观察空闲时间，向 Gitea 提交观察时的自动停止时长和交互版本。Gitea 核对当前设置、交互版本及运行状态，避免旧观察停止用户刚刚重新访问的环境。用户继续使用工作区、打开私有入口或通过 SSH 公钥认证等交互可以取消尚未领取的自动停止；用户在此期间手动停止时，原请求改为手动触发，之后按用户选择执行。</p>
+<p>普通停止在主容器仍运行时执行模板 <code>stop</code>，然后停止容器并删除 Runtime Pod。脚本和 Agent 的错误用于诊断，停止是否完成取决于 Pod 的实际状态。Manager 确认 Pod 已停止且访问目标已撤销后报告成功，Gitea 进入 <code>stopped</code>。工作区卷和运行配置保留给下一次恢复。</p>
 <h3 id="实现验收点-3"><a class="header" href="#实现验收点-3">实现验收点</a></h3>
 <ul>
-<li>stop 后持久数据保留，Runtime Pod、路由和运行期 Token 消失。</li>
-<li>Agent 在容器停止前释放工作区的监听和连接，恢复后的 SSH 会话可以重新绑定同一端口。</li>
-<li>resume 不重新克隆仓库；它重新执行宿主 <code>initializeCommand</code> 和容器 <code>postStartCommand</code>，不重放一次性创建命令。</li>
-<li><code>initializeCommand</code> 失败时容器保持停止，恢复操作返回明确错误。</li>
-<li>主容器 CA 准备失败时该容器保持停止；PID 1、系统服务和模板 <code>start</code> 启动时已具备完整信任。</li>
-<li>启动准备或模板 <code>start</code> 失败时不会发布访问目标，首次创建清理不完整资源，恢复停止本次已启动的容器并保留工作区。</li>
-<li>正常创建失败时，单容器、<code>runArgs</code> 和 Compose 路径清理本次资源；操作取消及时结束容器清理，由 Agent 停止专属 Docker，已有持久卷保留。</li>
-<li>取消 <code>initializeCommand</code> 会结束同组子进程；同步容器命令输出提前结束时仍等待实际退出，并保留非零退出码。</li>
-<li>生命周期 <code>stop</code> 失败时日志保留错误，Runtime Pod 仍完成停止和删除；确认资源清理完成后，上报停止操作成功。</li>
-<li>resume 发布新的 Pod 身份、访问目标版本和短期凭据。</li>
-<li>手动停止与自动停止使用同一状态转换，并发扫描不会创建重复操作。</li>
-<li>Manager 维护停止保留工作区并通过资源清单收敛 Gitea 状态；重复请求不会创建新的停止流程。</li>
-<li>设置更新和自动停止响应均保留较新的活动代数；重复设置保留空闲计时，新的活动重新开始观察。</li>
-<li><code>InfrastructureReady</code>、Agent 访问目标和 <code>Stopped</code> 分别表示基础设施、访问就绪和最终停止，不会用一个条件推测另一个阶段。</li>
-<li>Pod 已不存在时控制器自动清除停止过程条件并进入 stopped，无需管理员确认。</li>
+<li>自动停止关闭、空闲时长已修改或交互版本已变化时，旧观察不能发起停止。</li>
+<li>新的有效访问可以取消排队中的自动停止，已改为手动触发的停止继续执行。</li>
+<li>停止脚本报错仍会执行 Pod 清理；恢复后的入口指向新 Pod 和新运行实例版本。</li>
 </ul>
 <h2 id="删除"><a class="header" href="#删除">删除</a></h2>
-<p>delete 生效后，只有当前 delete 版本可以发布状态。Manager 依次撤销访问、停止执行并删除 Pod、PVC、CR 和路由信息；确认平台资源消失后，Gitea 清理业务关系、凭据、日志和展示数据。</p>
-<p>删除步骤以资源身份和稳定名称保持幂等。资源已经不存在表示该步骤完成；资源状态尚未确认时保持 deleting，并由后续协调继续核对。</p>
-<p>Gitea 删除 Manager 时立即撤销身份并清理其业务记录，运行平台数据由 Manager 管理员明确处理。管理员先停用站点，再针对当前 CR UID、资源版本和 Pod UID 确认删除；Manager 记录删除意图并沿用上述停止和删除流程。这也为 Gitea 记录已经不存在的环境提供了可审计的清理入口。</p>
+<p>尚未分配 Manager 的创建记录，以及已经解除绑定的失败记录，可以直接在 Gitea 删除。已有 Manager 的实例进入 <code>deleting</code>，删除操作取代先前请求，Gitea 同时撤销运行期 Token 和 Git SSH 公钥绑定并清除运行信息。</p>
+<p>Manager 撤销访问，确认 Pod 停止并删除，再按资源身份删除 PVC。确认工作负载和卷已清理后，Manager 向 Gitea 提交删除结果。Gitea 清理业务记录、打开码和日志，Manager 再回收用于记录处理结果的 Codespace 自定义资源。保留该资源至结果确认，可以在响应丢失时继续核对删除进度。</p>
 <h3 id="实现验收点-4"><a class="header" href="#实现验收点-4">实现验收点</a></h3>
 <ul>
-<li>create、resume 或 stop 期间发起 delete 最终能够收敛。</li>
-<li>重复 delete 不会重建资源，也不会因资源已经不存在而失败。</li>
-<li>deleting 只接受当前 delete 版本的操作结果。</li>
-<li>平台资源确认清理前，业务状态保持可诊断。</li>
-<li>身份撤销本身保留运行平台数据；停用站点后的显式清理最终删除对应 PVC 和 CR。</li>
+<li>删除未领取的创建记录不需要等待 Manager；已绑定实例以新删除版本取代此前的操作。</li>
+<li>删除排队后原运行凭据失效。清理过程中已不存在的资源可跳过，同名但 UID 不同的卷不会被误删。</li>
+<li>正常删除完成后，业务记录、工作区卷、运行资源和路由均得到清理。</li>
 </ul>
-<h2 id="超时与恢复"><a class="header" href="#超时与恢复">超时与恢复</a></h2>
-<p>尚未被 Manager 领取的 create 和 resume 不设置执行期限。create 会等待任一具有对应环境标签和剩余容量的 Manager，用户可以通过删除结束等待；resume 只等待原 Manager 恢复容量，用户可以取消并回到 stopped。Manager 领取操作后才建立租约和总执行期限，避免排队时间消耗实际执行预算。已领取的 create 执行超时进入 failed，已领取的 resume 执行超时回到 stopped。stop 和 delete 表达必须完成的收敛意图；已领取操作的执行许可到期后以更高操作版本重新排队，并保留首次创建时间用于诊断。</p>
-<p>每次授予的租约最多五分钟，并以当前操作剩余执行时间为上限。管理员通过 <code>OPERATION_MAX_DURATION</code> 设置领取后的执行总时限，首次领取和后续续租都按同一剩余预算截断，因此短于五分钟的执行限制也能直接生效。固定的续租窗口用于发现执行方失联，可配置的总时限用于限制工作量，两者分别承担恢复与业务策略职责。</p>
-<p>Gitea 对已领取操作使用至少一次交付。Manager 只有在操作输入已经持久化到当前 Codespace CR，并为当前版本建立本地执行许可后，才在下一次 Fetch 中提交 Codespace ID 和操作版本作为已观察记录；Gitea 只为与当前版本完全相同的记录续租。未报告或报告旧版本表示 Manager 尚未持久接受当前输入，Gitea 会在原租约内重新下发相同操作，并携带剩余期限而不是生成新期限。Leader 重启后本地许可为空，因此会先重新取得并核对同一 payload，再恢复续租。确定拒绝会立即撤销许可，即使失败提交遇到网络中断也不会把无法执行的版本继续续租。这样请求或响应丢失可以自动恢复，同时反复拉取不会无限延长尚未接受的工作。当前数据库租约已经到期时，Gitea 先执行既有超时转换，再处理续租或重新下发。</p>
-<p>Manager 将错误按是否可能通过重试恢复区分。Kubernetes 冲突、API 暂时不可用、模板尚未就绪和网络故障保留操作并重试；输入、身份或已持久化操作相互冲突时，create/resume 通过现有最终提交进入失败状态。完整资源清单包含本站点当前 CR，Gitea 对已经失去业务归属的资源返回清理指令，使孤立资源能够随正常协调流程删除。</p>
-<p>Manager Leader 接管时先提交完整资源清单，核对 Gitea 与本地 CR 的归属和状态，再重新取得并确认当前操作输入；控制器继续核对 PVC、Pod 和 Agent。工作区准备会核对现有仓库提交并重新配置当前凭据，因此崩溃后可以安全继续。生命周期命令按创建、恢复或连接操作选择对应阶段；Journal 使用操作版本和固定阶段名保存执行意图，同一操作更换 Pod 后仍会命中原阶段。已持久记录的结果只重复上报，命令开始后未记录完成则明确失败，因为控制流重连不能证明命令是否适合再次执行。后续新的恢复操作具有新的操作版本，会按规范重新执行 <code>initializeCommand</code> 和 <code>postStartCommand</code>。旧 Pod 是否仍可能写入 PVC 的处理见<a href="runtime-platform.html#%E9%AB%98%E5%8F%AF%E7%94%A8%E4%B8%8E%E6%81%A2%E5%A4%8D">运行平台</a>。</p>
-<p>控制器、Agent 和站点协调循环可能同时观察同一 Runtime。它们在最新 CR Status 上合并各自负责的事实，并在 Kubernetes 报告 <code>resourceVersion</code> 冲突时有限重试。重试前会再次核对资源 UID、操作版本与类型和 Pod UID；身份已经变化表示旧观察自然结束，由新一轮协调处理。Gitea RPC 位于本地状态重试之外，避免一次远程成功因为 Kubernetes 并发更新而被重复发送。</p>
-<p>执行许可失效或操作被替换时，Agent 取消命令、停止专属 Docker 并退出当前执行循环。Manager 按旧 Pod 的停止事实决定后续操作能否继续，防止取消 RPC 后容器内命令仍在修改数据。新 Manager 尚未恢复当前操作的本地许可时，控制流返回暂时不可用；Agent 重连保留已授予许可的原到期时间，既允许短暂切换，也保证失联不能延长写入权限。明确取消与已完成操作仍返回零许可。SSH、SFTP 和端口转发的普通断连仅释放对应访问连接，不改变生命周期状态。</p>
-<p>操作续租与结果、Metadata 上报使用独立循环，避免慢上报占用续租时间。上报循环先通过本地资源缓存判断是否到达刷新周期或存在待确认结果，实际执行时再读取实时站点、凭据和资源列表。Watch 合并有关配置、身份、目标和结果的变化；单纯的上报代数与启动进度由定期刷新处理，减少无意义的实时读取和路由重建。</p>
+<h2 id="超时故障与恢复"><a class="header" href="#超时故障与恢复">超时、故障与恢复</a></h2>
+<p>排队时间与执行时间分开计算。Manager 领取后，Gitea 发放有限租约。Manager 保存操作后，在后续领取请求中用 <code>ObservedOperation</code> 确认对应版本。精确匹配才续租，重复下发未确认的操作只返回剩余期限。每次执行都有总时限，防止领取后长期没有结果。</p>
+<p>创建或恢复超时分别进入 <code>failed</code> 或 <code>stopped</code>。停止与删除涉及仍可能运行的进程和需要回收的数据，不能仅凭超时宣告完成，因此超时后使用新版本重新排队。Manager 切换时依据 Gitea 操作和 Kubernetes 当前资源恢复处理；Agent 只能在有效执行许可内继续任务。</p>
+<p>完整实例清单用来发现业务记录和平台资源的差异。已保留工作区但运行进程停止，与整条平台实例记录缺失是两种情况：前者可使稳定运行的实例转为 <code>stopped</code>，后者使原本运行或已停止的实例转为 <code>failed</code>。仍在有效创建租约内的实例允许暂未出现在清单中。管理维护与资源回收见<a href="runtime-platform.html#%E9%AB%98%E5%8F%AF%E7%94%A8%E4%B8%8E%E6%81%A2%E5%A4%8D">高可用与恢复</a>。</p>
 <h3 id="实现验收点-5"><a class="header" href="#实现验收点-5">实现验收点</a></h3>
 <ul>
-<li>未领取的 create 持续等待可用 Manager，并可通过 delete 结束；未领取的 resume 持续等待原 Manager，并可通过 cancel 回到 stopped。</li>
-<li>已领取的 create/resume 执行超时进入明确稳定状态，stop/delete 执行超时继续收敛。</li>
-<li>首次领取和续租的有效期均不超过五分钟或剩余执行时间；小于续租窗口的总时限按实际剩余预算生效。</li>
-<li>未观察或只观察旧版本的 operation 在原租约内重新下发，数据库租约保持不变；精确观察当前版本才续租。</li>
-<li>当前已领取租约到期后不会继续下发或续租，create 收敛到 failed，resume 收敛到 stopped。</li>
-<li>确定性 create/resume 拒绝通过最终提交立即收敛；暂时性基础设施和网络错误保持可重试。</li>
-<li>已经失去 Gitea 业务归属的局部 CR 会收到清理指令，清理完成后完整清单确认资源消失。</li>
-<li>两个 Manager 竞争时只有一个能领取同一操作。</li>
-<li>Manager 暂未恢复许可时不误发撤销；Agent 重连保持原许可期限，到期或收到明确撤销时结束执行。</li>
-<li>新 Leader 不依赖前任进程内状态即可恢复协调。</li>
-<li>Agent 状态、Runtime 资源状态和清单确认并发写入时均被保留，旧操作或旧 Pod 的结果不会进入当前生命周期。</li>
-<li>已完成阶段不会重放，结果未知的阶段提供明确诊断。</li>
-<li>同一操作更换 Pod 后仍使用原执行阶段；只有新的操作版本能够开始新的恢复生命周期。</li>
-<li>工作区克隆中断后可以从临时目录重新准备，已完成的目标仓库会先核对提交再复用。</li>
-<li>空闲上报检查只读取本地缓存；有待上报内容时仍以实时身份和资源状态为准，慢上报不阻塞续租。</li>
-<li>旧操作取消后不在同一 Pod 中启动下一操作；正常删除由 writer finalizer 保证终止顺序，缺失 Pod 自动撤销执行权并收敛到 stopped。</li>
+<li>排队不消耗执行时限；重发操作不代替续租确认，续租不超过本次执行的总时限。</li>
+<li>停止和删除超时后仍有待执行的清理请求，旧版本结果不能提前结束新请求。</li>
+<li>切换 Manager Leader 后，当前操作可以继续；单次上报失败与完整清单确认资源缺失产生不同结果。</li>
 </ul>
 
                     </main>

@@ -1143,150 +1143,122 @@ mdbook build
 <li>归档测试覆盖路径逃逸、实际展开限额、符号链接、特殊文件、原子切换和旧目录保护。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="gitea-codespace-总体设计"><a class="header" href="#gitea-codespace-总体设计">Gitea Codespace 总体设计</a></h1>
+<p>Gitea Codespace 让用户从仓库的分支、标签、提交或合并请求创建远程开发环境。用户在 Gitea 确认代码来源和权限，通过 Web IDE 或 SSH 工作，停止后可以从原工作区恢复。</p>
 <h2 id="产品边界"><a class="header" href="#产品边界">产品边界</a></h2>
-<p>Gitea Codespace 为仓库、提交和合并请求提供可停止、恢复和删除的远程开发环境。用户选择运行环境与 Dev Container 配置，Gitea 完成权限确认并建立操作，Manager 再把操作收敛为 Kubernetes 资源和可访问的开发容器。</p>
-<p>Gitea 是用户、仓库权限和业务状态的权威来源；Manager 是运行资源的控制面；Dev Container 描述仓库需要的开发环境。明确这三个边界，可以让 Gitea 在不了解 Kubernetes 的情况下完成授权，也让运行平台在不了解 Gitea 内部模型的情况下恢复资源。</p>
+<p><a href="codespace/gitea-server.html">Gitea 服务端</a>决定谁可以创建、管理和访问环境。<a href="codespace/runtime-platform.html">运行平台</a>负责选择运行资源、准备 Dev Container 和接入用户连接。仓库或命名模板中的 Dev Container 配置描述开发环境，管理员提供的环境模板决定它在哪里、以什么方式运行。两种模板解决不同问题：同一份项目配置可以使用不同的计算资源，Gitea 也无需管理 Kubernetes 对象。</p>
+<p><a href="codespace/lifecycle.html">生命周期</a>说明操作如何完成和重试，<a href="codespace/data-model.html">数据模型</a>说明各方保存什么以及重启后如何恢复，<a href="codespace/rpc-spec.html">RPC 接口</a>说明进程间如何交换这些信息。部署前先核对<a href="codespace/deployment-requirements.html">部署要求</a>，开发和验证从<a href="codespace/implementation.html">实施与测试</a>进入。</p>
 <h3 id="实现验收点-53"><a class="header" href="#实现验收点-53">实现验收点</a></h3>
 <ul>
-<li>分支、标签、提交和合并请求使用同一创建流程。</li>
-<li>仓库没有 Dev Container 配置时，用户可以选择可见的命名模板。</li>
-<li>Gitea 页面、模型和 RPC 不包含 Kubernetes、RuntimeClass 或容器网络字段。</li>
+<li>不同代码入口使用同一确认流程，创建时锁定用户确认的提交。</li>
+<li>没有仓库配置时可选择可见的命名模板；运行环境由用户单独确认。</li>
+<li>Gitea 根据 Manager 声明的环境标签提供选项，集群资源由平台管理。</li>
 </ul>
 <h2 id="系统边界"><a class="header" href="#系统边界">系统边界</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>组件</th><th>权威职责</th></tr></thead><tbody>
-<tr><td>Gitea</td><td>用户授权、业务状态、操作、运行凭据、日志和访问判定</td></tr>
-<tr><td>Manager</td><td>站点接入、资源控制器、操作协调和状态报告</td></tr>
-<tr><td>Kubernetes</td><td>调度、命名空间、配额、持久卷、工作负载和 Leader Lease</td></tr>
-<tr><td>Codespace Agent</td><td>Runtime Pod 的 PID 1，管理专属 Docker、Dev Container 和访问流</td></tr>
-<tr><td>Gateway</td><td>HTTP/WebSocket、SSH、SFTP 和 SSH 端口转发入口</td></tr>
-<tr><td>Image Mirror</td><td>按允许列表提供可共享的 OCI 镜像和 Feature 拉取缓存</td></tr>
-<tr><td>Build Cache</td><td>按站点和用户隔离的构建结果与 Feature 成品缓存</td></tr>
-<tr><td>codespace-proto-go</td><td>Gitea 与 Manager 共享的公共业务协议</td></tr>
-</tbody></table>
-</div><pre class="mermaid">flowchart LR
-    U[用户] --&gt; G[Gitea]
-    U --&gt; I[集群入口]
-    I --&gt; W[Gateway]
-    W --&gt;|访问授权| M[Manager Leader]
-    M &lt;--&gt;|业务操作| G
-    M --&gt; K[Kubernetes API]
+<pre class="mermaid">flowchart LR
+    U[用户] --&gt;|创建和管理| G[Gitea]
+    U --&gt;|浏览器或 SSH| W[Gateway]
+    M[Manager] --&gt;|领取操作、上报结果、校验权限| G
+    M --&gt;|管理运行资源| K[Kubernetes API]
     K --&gt; P[Runtime Pod]
     P --&gt; A[Agent]
-    A --&gt; R[Runtime 内的 Docker 与 BuildKit]
+    A --&gt;|控制流| M
+    W --&gt;|申请授权和访问票据| M
+    W --&gt;|转发用户连接| A
+    A --&gt; R[专属 Docker 与 BuildKit]
     R --&gt; D[Dev Container]
-    A --&gt; V[PVC]
-    W --&gt;|短期票据| A
-    A --&gt;|OCI Feature| IM[Image Mirror]
+    A --&gt; V[工作区 PVC]
+    A --&gt;|拉取 Feature| IM[Image Mirror]
     R --&gt;|拉取镜像| IM
-    R --&gt;|构建结果| BC[Build Cache]
+    R --&gt;|复用构建结果| BC[Build Cache]
 </pre>
-<p>用户流量由 Gateway 直接连接当前 Agent，Manager 只处理控制与授权。Gitea 保存用户意图和结果，Kubernetes 保存运行资源，PVC 保存可恢复的环境数据；进程内状态均可从这些权威来源重建。</p>
+<p>Manager 主动向 Gitea 领取操作并报告进度。Agent 在 Runtime Pod 内管理专属 Docker 和开发容器。Gateway 向 Manager 取得与当前目标绑定的短期票据，再直接连接 Agent。这样 Manager 可以参与授权，而终端、文件传输和 WebSocket 数据无需经过 Manager 或 Gitea 中转。</p>
 <h3 id="实现验收点-54"><a class="header" href="#实现验收点-54">实现验收点</a></h3>
 <ul>
-<li>同一操作版本贯穿 Gitea、Codespace 自定义资源和 Agent 任务。</li>
-<li>Gateway 数据流不经过 Manager 转发。</li>
-<li>Manager 签发绑定当前运行目标的短期票据，Gateway 根据 Manager 返回的目标建立连接并转交请求，Agent 最终校验票据签名、身份、路由目标和目标版本。</li>
-<li>Manager 重启后能从 Gitea 与 Kubernetes 恢复协调状态。</li>
+<li>Gitea、Manager 和 Agent 能按实例与操作版本对应同一次启动。</li>
+<li>Agent 核对票据对应的运行实例、Pod、访问目标及能力后才建立连接。</li>
+<li>Manager 切换后能依据 Gitea 的操作记录和 Kubernetes 资源继续处理任务。</li>
 </ul>
 <h2 id="运行原则"><a class="header" href="#运行原则">运行原则</a></h2>
-<p>每个 Gitea 站点使用独立命名空间。每个 Runtime Pod 运行专属 Docker，负责构建和启动 Dev Container。环境模板决定隔离方式：Kata 与 Sysbox 选择带相应隔离标签的 RuntimeClass，Native 使用集群默认 CRI。Native 还可以把 Device Plugin 分配的设备通过 CDI 或手动映射传给主 Dev Container，额外的节点路径由管理员单独授权，见<a href="codespace/runtime-platform.html#native-%E8%AE%BE%E5%A4%87%E4%B8%8E-cdi">Native 设备设计</a>。</p>
-<p>恢复时沿用创建时的配置和实例专属 PVC，保持隔离方式、设备配置及工作区、Docker 和 IDE 数据一致。短期凭据和套接字保存在易失目录。Image Mirror 和 Build Cache 只存放可以重新生成的加速数据，因此恢复不依赖远程缓存。</p>
+<p>每个接入站点使用独立的工作区命名空间。Gateway 和两类缓存组件在管理命名空间运行，站点按需引用。Kata 和 Sysbox 使用对应的 RuntimeClass；Native 使用集群默认容器运行时，适合需要直接使用设备的可信工作负载。设备与节点路径的授权范围见 <a href="codespace/runtime-platform.html#native-%E8%AE%BE%E5%A4%87%E4%B8%8E-cdi">Native 设备与 CDI</a>。</p>
+<p>工作区 PVC 保存恢复所需的用户数据。Image Mirror 按配置缓存上游镜像和 Feature，Build Cache 按站点与用户隔离构建结果。两者各自可选，既不代替工作区存储，也不保证断网时能取得所有依赖。</p>
 <h3 id="实现验收点-55"><a class="header" href="#实现验收点-55">实现验收点</a></h3>
 <ul>
-<li>不同站点的资源、凭据和网络策略位于各自命名空间。</li>
-<li>stop 保留 PVC，resume 使用同一工作区和内部 Docker 数据。</li>
-<li>Runtime Pod 不获得节点容器运行时套接字或 Kubernetes API 凭据。</li>
-<li>Native 的扩展资源由 Kubernetes 分配；设备传递和额外节点路径挂载分别遵循模板中的配置与管理员授权。</li>
-<li>清空 Image Mirror 或 Build Cache 不影响已有 Codespace 从 PVC 恢复。</li>
+<li>两个站点即使使用相同的 Gitea 数字 ID，也能分别定位各自的工作区和访问入口。</li>
+<li>停止后保留工作区卷，恢复时重新使用原卷和实例配置。</li>
+<li>关闭构建缓存仍可使用拉取缓存；缓存未命中时能在上游可达且有权访问的条件下拉取或构建。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="gitea-服务端"><a class="header" href="#gitea-服务端">Gitea 服务端</a></h1>
-<p>Gitea 是 Codespace 的业务控制面：它确认用户权限、保存用户可见状态、签发短期凭据，并把运行操作交给 Manager。Kubernetes 实现见<a href="codespace/runtime-platform.html">运行平台</a>。</p>
+<p>Gitea 确认用户身份和仓库权限，保存用户选择与操作结果。Manager 负责执行操作并报告可用入口。两者通过 <a href="codespace/rpc-spec.html#managerservice">ManagerService</a> 协作，因此 Gitea 可以在 Manager 暂时离线时接受排队请求。</p>
 <h2 id="用户流程"><a class="header" href="#用户流程">用户流程</a></h2>
-<p>仓库、提交和合并请求页面提供带当前上下文的创建入口；<code>/-/codespaces</code> 提供跨仓库列表；详情页展示状态、访问入口、资源使用、设置和操作日志。用户设置与站点管理分别维护个人对象和全局对象。</p>
-<p>跨仓库列表始终只显示当前用户创建的 Codespace，默认覆盖全部源仓库。用户可以按自己的个人仓库或自己所属组织的仓库筛选；这里的选择只限定源仓库所有者，不改变 Codespace 所有权、运行状态或 Manager 绑定。筛选链接不携带页码，因此切换范围后从第一页开始；同一范围内翻页、刷新状态和进入详情后的返回链接保留筛选条件。</p>
-<p>创建先锁定提交并读取 Dev Container 中供 Gitea 使用的字段，再让用户确认环境、配置来源、附加仓库权限和 Secret 选择。Secret 声明提供建议名称，用户逐项选择个人保存的值或手动填写，也可以添加自定义变量；空的自定义值表示本次不注入。新建实例使用站点默认的自动停止策略，创建者可在实例设置中调整。环境需要明确选择；Manager 暂时离线时，已经声明的环境仍可用于排队。</p>
-<p>创建入口依附仓库上下文，集中列表管理已有环境。这样创建时不重复选择仓库，跨仓库管理也有稳定入口。</p>
+<p>用户从仓库、提交或合并请求进入创建页。Gitea 将所选引用解析为具体提交，读取仓库配置，或让用户选择可见的 Dev Container 命名模板。Gitea 只解释确认页需要的内容，构建、Feature 和容器启动由运行平台处理。</p>
+<div class="table-wrapper"><table><thead><tr><th>配置</th><th>确认页行为</th></tr></thead><tbody>
+<tr><td><code>customizations.gitea.environmentTag</code></td><td>用户尚未选择环境时，预选同名的可见环境。</td></tr>
+<tr><td><code>customizations.gitea.repositories</code></td><td>列出请求访问的附加仓库、功能和读写范围，供用户确认。</td></tr>
+<tr><td><code>secrets</code></td><td>建议变量名和说明；用户可以选择个人保存的值、手动输入或留空，也可以添加其他变量。</td></tr>
+</tbody></table>
+</div>
+<p>复用个人 Secret 要求创建者对源仓库有代码写权限，且来源不是 Fork 合并请求。手动填写的非空值会交给本次实例中的代码，留空表示不注入。这样仓库只能提出需求，用户决定交给该实例哪些值。提交时重新核对创建方案，避免把对旧提交或旧配置的确认用于新内容。</p>
+<p>对于普通合并请求，创建时核对来源仓库和分支，领取时再次检查。跨仓库的 Fork 合并请求需要明确确认来源仓库的代码写入范围，实际推送仍取决于当前写权限。AGit 合并请求使用提交快照。</p>
+<p><code>/-/codespaces</code> 汇总当前用户创建的环境。按个人或组织筛选的是源仓库所有者，实例仍归创建者管理。详情页提供状态、访问入口、资源使用、设置与日志。</p>
 <h3 id="实现验收点-56"><a class="header" href="#实现验收点-56">实现验收点</a></h3>
 <ul>
-<li>分支、标签、提交和合并请求进入同一确认流程。</li>
-<li>没有可用环境时页面说明基础设施状态，不创建业务记录。</li>
-<li>创建提交采用用户确认的配置、权限与 Secret 选择，建议名称本身不自动授予凭据。</li>
-<li>新建实例采用默认自动停止策略，实例设置支持切换模式和保存自定义时长。</li>
-<li>列表只返回当前用户创建的数据，并支持数据库分页。</li>
-<li>默认列表包含个人仓库和组织仓库中的 Codespace；个人与组织选项只按源仓库所有者筛选。</li>
-<li>切换源仓库所有者后从第一页开始，同一筛选范围内的分页、状态刷新和详情返回保持上下文。</li>
+<li>预选标签只能命中可见选项，用户已选的环境优先；没有可用选项时页面说明原因。</li>
+<li>创建方案发生变化时需要重新确认；成功提交保存锁定的提交、配置来源和授权选择。</li>
+<li>只读用户或 Fork 合并请求可以手动填写变量；有复用资格的用户只能选择本人的 Secret。</li>
+<li>列表按当前用户分页，切换源仓库所有者从第一页开始，刷新和详情返回保留筛选范围。</li>
 </ul>
 <h2 id="权限与身份"><a class="header" href="#权限与身份">权限与身份</a></h2>
-<p>Codespace 归创建用户所有。页面、表单和令牌接口都从当前登录身份重新查找对象；URL 中的数字 ID 只用于定位。创建至少要求主仓库代码读取权限，附加仓库授权取用户当前权限与已确认范围的交集。</p>
-<p>创建者读取详情、日志或提交生命周期操作时，数据库查询同时使用 Codespace ID 和当前用户 ID。这样属于其他用户的对象与不存在对象具有相同结果，服务层也不会把外部对象加载为当前请求的数据。仓库权限与工作区所有权分别处理：用户失去源仓库或附加仓库权限后，已经创建的 Codespace 和工作区文件仍由创建者管理；之后的 Gitea API、Git HTTP、Git SSH、拉取、推送和运行材料签发按用户当时的仓库权限收窄。这个边界让权限撤销立即阻止新的仓库访问，同时避免把仓库权限变化解释为删除用户工作区数据的指令。</p>
-<p>Codespace Token 由独立认证方法优先识别。通用 Token scope 与凭据标识通过 Gitea 的 <code>Doer.ExtDoerData</code> 传递，Codespace 仓库授权仍在请求上下文中校验。这样通用权限判断可以沿用 Gitea 的实现，管理员持有的 Codespace Token 也不会获得管理员的完整权限。访问授权范围外的公开仓库时，请求保留 Codespace 用户身份用于审计，同时使用匿名只读的仓库权限。</p>
-<p>身份用于说明“谁在请求”，仓库权限用于说明“这次能做什么”。两者分开后，公开仓库读取不会扩大 Token 范围，也不会丢失真实请求者。</p>
-<p>权限设置集中读取当前用户的授权、仓库规则和使用数量，关联仓库按批次加载，避免列表增长时逐项往返数据库。撤销后的授权保留展示记录，使用数量归零，修改入口同步关闭；读取失败则报告服务错误，避免把数据库故障误认为授权不存在。</p>
+<p><strong>管理工作区和访问仓库是两项权限。</strong> 创建要求能读取源仓库代码。之后，Gitea 按创建者和 Codespace ID 查找详情、日志和可执行操作。失去仓库权限后，创建者仍能管理已有工作区。仓库权限变化在下一次仓库请求时生效，已经复制到工作区的文件仍由创建者管理。</p>
+<p>运行凭据说明请求来自哪个实例、代表哪位用户。实际访问还要检查目标仓库当前授予该用户的权限。源仓库按本次请求所需的功能和读写级别判断；附加仓库还要匹配创建者对该来源和目标的有效授权。撤销授权后，后续请求不能再使用该授权。通过 HTTP 使用 Codespace Token 读取授权范围外的公开内容时，Gitea 按匿名用户可见的只读权限处理，同时保留实际请求者身份用于审计。通过 Git SSH 访问附加仓库仍需对应的有效授权。</p>
+<div class="table-wrapper"><table><thead><tr><th>入口</th><th>检查范围</th></tr></thead><tbody>
+<tr><td>Git HTTP 与 Git SSH</td><td>分别使用运行期 Token 和实例绑定的 SSH 公钥识别身份。普通仓库与 Wiki 按各自权限检查拉取和推送。</td></tr>
+<tr><td>REST API</td><td>只开放明确标记的路由。可读取当前用户、版本及公开签名密钥；仓库接口按代码、议题、合并请求、Wiki、发布和 Actions 的具体操作检查权限。</td></tr>
+<tr><td>跨仓库合并请求</td><td>除目标仓库外，还要检查请求实际使用的来源仓库。</td></tr>
+<tr><td>带签名的 Actions 产物下载</td><td>按下载链接的签名独立验证。</td></tr>
+</tbody></table>
+</div>
+<p>API 路由、Token 作用范围与仓库权限共同生效。即使创建者是管理员，运行期 Token 也只能使用声明开放的接口，不能切换为其他用户。具体方法与路径由 Gitea 的 API 路由定义维护，避免在文档中复制一份容易失真的路由表。</p>
 <h3 id="实现验收点-57"><a class="header" href="#实现验收点-57">实现验收点</a></h3>
 <ul>
-<li>每次读取和修改都重新校验对象、仓库与 Runtime 归属。</li>
-<li>创建者详情、日志、Open Code、交互设置和生命周期操作按对象 ID 与当前用户 ID 查询，其他用户得到与对象不存在相同的响应。</li>
-<li>用户失去仓库权限后，后续运行凭据同步收窄或停止签发。</li>
-<li>协作者关系撤销后，用户仍能查看和管理自己已创建的 Codespace；私有仓库在没有其他读取权限时拒绝 API 与拉取，公开仓库保留公开只读访问，推送始终要求当前写权限。</li>
-<li>附加仓库授权不会扩大用户原有权限。</li>
-<li>Codespace Token 只按 Codespace 权限模型处理。</li>
-<li>Token scope 和仓库授权同时生效，管理员身份不会绕过 Token 限制。</li>
-<li>公开仓库回退仅允许读取，同时保留真实用户身份。</li>
-<li>权限列表保持用户隔离、稳定排序和正确的使用数量；权限收窄或撤销后，列表与实际授权同步变化。</li>
+<li>其他用户按数字 ID 查询私人实例时，响应与对象不存在一致。</li>
+<li>撤销私有仓库访问权限后，新的 API 和 Git 请求按新权限处理，创建者仍可查看日志、停止或删除实例。</li>
+<li>仅授予附加仓库代码读取权限时，私有 Wiki、推送和其他仓库功能分别按其实际权限判断。</li>
+<li>新增 API 路由只有明确声明支持 Codespace Token 后才接受该凭据。</li>
 </ul>
 <h2 id="manager-与调度"><a class="header" href="#manager-与调度">Manager 与调度</a></h2>
-<p>Gitea 为站点全局范围和每个用户范围分别维护一个可重复使用的 Manager 注册令牌。管理员从 Codespace Manager 管理面提交 Gitea 地址、注册令牌和显示名称；Gitea 根据令牌确定所有者，在同一事务中创建 Manager 并签发该 Manager 独有的运行密钥。注册响应只返回一次运行密钥，Codespace Manager 将它保存到受管 Kubernetes Secret。Gitea 在数据库保存当前范围注册令牌，Codespace 集群侧只在这次请求中使用它，不写入 CR 或 Secret。</p>
-<p>注册令牌用于批量接入同一管理范围，运行密钥用于区分已经注册的实例。二者分开后，新增 Manager 不需要修改 Gitea 中的预创建记录，轮换注册令牌也不会中断现有 Manager。管理员可以显式重置范围注册令牌；旧令牌随即停止接受新注册，已经签发的运行身份继续有效。</p>
-<p>Manager 注册接口校验注册令牌和名称，不要求运行身份请求头。声明、领取、续期、日志和完成等后续接口都要求 Manager ID 与运行密钥。个人范围令牌只能创建归该用户所有的 Manager，站点令牌创建全局 Manager。</p>
-<p>create 以尚未分配 Manager 的状态入队。Manager 拉取任务时提交当前可接受的环境标签和本实例剩余容量，Gitea 按所有权、标签和排队顺序选择候选，并通过条件更新完成唯一领取。同一范围内声明相同标签的多个 Manager 共同承担首次创建；没有剩余容量的实例不会领取，其他有容量的实例仍可继续领取。所有实例都没有容量时，任务保留在队列中，待后续请求自动领取。领取确定 Manager 归属后，resume、stop 和 delete 都返回同一 Manager，避免生命周期中途迁移持久工作区。</p>
-<p>环境标签就是 Manager 集群中 <code>EnvironmentTemplate</code> 的 Kubernetes 资源名。Gitea 以这个名称合并多个 Manager 的声明，因此相同名称表示可以互换的首次放置能力，不同名称表示不同环境。标签只决定首次调度；已有环境恢复时使用创建时保存的配置，因此模板后续修改不会隐式迁移环境。</p>
-<p>删除 Manager 会撤销其凭据并清理 Gitea 中绑定的业务记录。确认页面同时说明运行数据需在 Manager 管理面停用对应站点后清理，使业务身份撤销与不可逆的数据删除各自具有明确的操作人和确认步骤。</p>
-<p>治理操作使用与列表相同的 Manager 归属和状态判断。对于仍记录 Manager ID、但对应 Manager 记录已不存在的实例，管理员通过强制删除清理 Gitea 记录；普通停止和删除需要有效的执行方，不能向已不存在的 Manager 排队。</p>
+<p>站点管理员和个人用户分别管理本范围的注册令牌。每次注册产生独立的 Manager 身份和运行密钥，注册令牌轮换只影响后续注册。个人 Manager 只能为所属用户承担任务，站点 Manager 可以服务站点内的用户。</p>
+<p>Gitea 按环境标签合并可见 Manager 的声明。标签来自平台环境模板名，因此同名模板应能承担同一类新建任务。已声明的环境在 Manager 暂时离线时仍可排队。首次领取按用户范围、环境标签、可用容量和队列顺序选择任务，通过条件更新确定唯一负责人。恢复、停止和删除交给原 Manager，因为工作区卷保留在原平台。</p>
+<p>删除 Manager 会撤销其身份并清理 Gitea 中绑定的业务记录。运行平台的数据由管理员在对应站点执行清理。若实例仍引用已经不存在的 Manager，治理页面提供强制删除本地记录的入口，避免向没有执行方的队列提交操作。</p>
 <h3 id="实现验收点-58"><a class="header" href="#实现验收点-58">实现验收点</a></h3>
 <ul>
-<li>同一范围注册令牌可以注册多个 Manager，每个 Manager 获得不同的运行密钥。</li>
-<li>重置注册令牌后旧令牌不能继续注册，已注册 Manager 的认证保持有效。</li>
-<li>注册请求不需要 Manager 身份，其他 Manager RPC 仍同时校验 ID 和运行密钥。</li>
-<li>个人注册令牌创建的 Manager 归对应用户所有，不能跨用户领取操作。</li>
-<li>并发领取同一操作时只有一个 Manager 成功。</li>
-<li>多个 Manager 声明同一环境名时，Gitea 只展示一个环境选项；单个实例容量不足不影响其他有容量实例领取。</li>
-<li>所有候选 Manager 容量不足时 create 保持排队，容量恢复后无需重建记录即可领取。</li>
-<li>领取后的 Manager 归属保持稳定，后续操作不重新调度。</li>
-<li>Manager 删除提示明确区分 Gitea 业务记录和运行平台数据的清理。</li>
-<li>Manager 记录缺失的实例在治理列表和操作接口中均只允许强制删除，完成后本地业务记录及凭据被清理。</li>
+<li>同一范围可以注册多个独立 Manager；重置注册令牌后，已注册的 Manager 仍能认证。</li>
+<li>同标签的多个 Manager 并发领取时，每个新实例只绑定一个符合范围且有容量的 Manager。</li>
+<li>无容量时请求保留在队列中；原 Manager 恢复服务后可以继续处理已绑定实例。</li>
+<li>管理员删除前可以区分 Gitea 记录与平台数据的清理范围。</li>
 </ul>
 <h2 id="生命周期与可观测性"><a class="header" href="#生命周期与可观测性">生命周期与可观测性</a></h2>
-<p>Gitea 为 create、resume、stop 和 delete 建立带版本的操作。领取、续期、日志和最终结果需要匹配当前 Manager、Runtime 与操作版本；运行实例版本单独记录成功的 create/resume，使 stop 排队期间的 Runtime 信息仍能准确绑定原实例。完整转换规则见<a href="codespace/lifecycle.html">生命周期</a>。</p>
-<p>操作日志按单调字节偏移追加，页面按偏移增量读取。CPU、内存、磁盘、Endpoint 和 ready 信息属于可重建的展示数据；过期时显示暂不可用，不据此推测新的业务状态。</p>
+<p>Gitea 将创建、恢复、停止和删除记录为带版本的操作。操作版本标识当前请求，运行实例版本标识实际提供服务的那次启动。例如，停止排队时操作版本已经前进，但仍应按原运行实例识别入口。状态转换、取消和超时处理见<a href="codespace/lifecycle.html">生命周期</a>。</p>
+<p>操作输出和运行期事件进入同一份实例日志，按字节偏移增量读取，容量按实例累计。资源采样、启动阶段和入口来自 Manager 上报的运行信息。信息缺失或过期时，相应展示和需要实时校验的访问暂不可用；操作结果仍可以单独提交。</p>
 <h3 id="实现验收点-59"><a class="header" href="#实现验收点-59">实现验收点</a></h3>
 <ul>
-<li>非法状态转换在创建操作前返回明确错误。</li>
-<li>续期、日志、Runtime 信息和最终结果只接受当前绑定与版本。</li>
-<li>create/resume 的完成不以展示缓存作为事务前置条件，Endpoint 仍只使用与运行实例版本匹配的 Metadata。</li>
-<li>长日志可以分页读取，并保持用户查看历史时的滚动位置。</li>
-<li>展示数据过期不会把 running 改为 stopped 或 failed。</li>
+<li>重试同一批已确认的日志不会重复追加；旧版本的输出不会混入新操作。</li>
+<li>成功启动后仍可记录运行期事件，跨操作查看日志时偏移连续。</li>
+<li>运行信息过期时页面区分“信息暂不可用”和“环境已停止”，旧入口信息不能用于新的运行实例。</li>
 </ul>
 <h2 id="凭据配置与后台任务"><a class="header" href="#凭据配置与后台任务">凭据、配置与后台任务</a></h2>
-<p>Gitea 按用途签发 Git/API Token、一次性 Open Code 和 Gateway 会话授权。Open Code 只保存摘要，并在首次成功兑换时由数据库条件删除。Git SSH 私钥由 Runtime 生成并保存在 PVC，Gitea 只接收公钥。个人保存的 Secret 供创建者显式选择；复用要求当前用户具有源仓库写权限且来源不是 Fork PR，手动输入由创建者确认交给当前代码。这个边界保留复用凭据的权限检查，同时让用户可以为本次环境提供独立凭据。</p>
-<p>Manager 在 create、resume 或恢复运行材料时取得实例保存的 Secret 值和当前有效的运行期 Token，并写入 Runtime 易失目录。Secret 快照的存储与保留语义见<a href="codespace/data-model.html#gitea-%E4%B8%9A%E5%8A%A1%E6%95%B0%E6%8D%AE">数据模型</a>。stop 和 delete 撤销运行期 Token，resume 重新签发。Gitea 配置表达功能开关、Git 传输与主机信任、Gateway HTTPS 要求、操作执行总时限、日志容量和自动停止策略；集群、镜像、RuntimeClass、Image Mirror 与 Build Cache 由 Manager 管理。通信与续租时序由实现维护，使管理员只需选择业务策略，协议协作保持一致，具体见 <a href="codespace/rpc-spec.html#gitea-%E6%8E%A7%E5%88%B6%E9%9D%A2">Gitea 控制面</a>。</p>
-<p>自动停止的默认时长适用于选择默认模式的新建和已有实例。最小值与最大值只约束保存自定义时长时的输入；已有自定义值和“永不停止”模式按实例设置继续执行，使配置范围调整与用户已保存的运行选择各自明确。</p>
-<p>后台任务处理已领取操作超时、失败记录保留和过期 Open Code。失败记录只有在 Manager 绑定已清除、没有活动操作、最后更新时间超过保留期时才由 Gitea 清理；平台资源由 Manager 完成清理。任务周期决定这些处理的及时性，因此 Manager 不可用期间仍需运行维护任务。运行空闲由 Manager 观察并请求 Gitea 创建普通 stop 操作，Manager 离线则根据最近声明时间判断。尚未领取的 create 和 resume 不消耗执行租约，因此持续等待可用 Manager；用户可以删除尚未领取的 create，或取消尚未领取的 resume。这样基础设施暂时满载不会被记录成运行失败，同时每个等待状态都有明确的用户退出路径。</p>
-<p>超时扫描和 Manager 记录清理使用 Codespace 的数据库主键定位，再校验当前版本和状态。相同定位方式覆盖尚未领取、正在创建和已经运行的记录。</p>
+<p>在线或恢复中的 Manager 可以为自己负责的实例申请运行凭据。Gitea 核对当前操作版本、有效的启动任务或无待办操作的运行状态，并检查创建者登录条件与 Git SSH 公钥。公钥绑定与 Token 在同一数据库事务中处理，避免公钥被拒绝后仍留下新 Token。Manager 将凭据和实例 Secret 交给 Agent，由 Agent 写入 Runtime 的临时目录。凭据的保存方式见<a href="codespace/data-model.html#gitea-%E4%B8%9A%E5%8A%A1%E6%95%B0%E6%8D%AE">数据模型</a>。</p>
+<p>从 Gitea 打开公开端口时直接使用已验证的地址；打开私有入口时签发一次性授权码（Open Code）。Gateway 通过 Manager 兑换授权，再建立自己的用户会话。会话复核和 Agent 访问票据各有用途，见 <a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>。</p>
+<p>Gitea 的 <code>[codespace]</code> 配置管理功能开关、Git 传输与主机信任、Gateway 公开地址的 HTTPS 要求、操作时限、日志容量和自动停止。默认时长适用于选择默认模式的所有实例；上下限在保存自定义时长时校验。具体键名、单位和默认值见 Gitea 的 <code>custom/conf/app.example.ini</code>。</p>
+<p>维护任务检查已领取操作的超时，清理过期授权码，以及已解除 Manager 绑定、没有活动操作且最后更新时间超过保留期的失败记录。Manager 负责观测空闲并申请停止，Gitea 负责决定是否接受申请。这样即使运行平台暂时离线，Gitea 仍能处理已经到期的业务记录。</p>
 <h3 id="实现验收点-60"><a class="header" href="#实现验收点-60">实现验收点</a></h3>
 <ul>
-<li>Token 权限不超过用户当前权限与确认范围的交集。</li>
-<li>保存的 Secret 只能由其所有者在符合复用条件时选择；其他创建场景仍可确认手动输入，运行时返回实例快照中的值。</li>
-<li>同一 Open Code 并发兑换时只有一次成功。</li>
-<li>私钥和 Secret 明文不进入普通读取响应或日志。</li>
-<li>Gitea 启动不依赖 Manager 在线，页面和配置不出现 Kubernetes 选项。</li>
-<li><code>app.example.ini</code> 与代码支持的业务配置保持一致。</li>
-<li>操作总时限从领取开始计算，单个实例的日志限额跨操作累计；自动停止自定义范围在保存时校验。</li>
-<li>失败记录在解除 Manager 绑定、结束活动操作并满足最后更新时间的保留期后清理；过期 Open Code 与操作超时由同一维护任务处理。</li>
-<li>尚未领取的 create 可以由用户删除，尚未领取的 resume 可以取消并回到 stopped；Manager 已领取后继续由租约和执行时限收敛。</li>
-<li>Manager 删除时，已经领取但尚未创建资源的记录同样能够按业务关系清理。</li>
+<li>创建者不能登录或公钥绑定失败时，凭据申请不会留下部分新增的数据库记录。</li>
+<li>同一私有打开码并发兑换时至多成功一次，访问目标和可见性以兑换时的有效信息为准。</li>
+<li>修改默认自动停止时长后，默认模式采用新值，已保存的自定义时长和“永不停止”选择保持不变。</li>
+<li>后台清理保留仍需 Manager 核对资源的失败记录，待解除绑定并满足保留期限后再删除。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="运行平台"><a class="header" href="#运行平台">运行平台</a></h1>
-<p>运行平台由 Manager、Runtime Agent、Gateway、Image Mirror 和 Build Cache 组成。Manager 管理一个逻辑 Kubernetes 集群，Gitea 继续负责用户、权限和业务状态。</p>
+<p>运行平台由 Manager、Runtime Agent、Gateway、Image Mirror 和 Build Cache 组成。Manager 管理一个逻辑 Kubernetes 集群，Gitea 继续负责用户、权限和业务状态。Web IDE 由环境模板选择的 Provider 提供，程序随 Runtime 挂载。</p>
 <h2 id="控制面与资源"><a class="header" href="#控制面与资源">控制面与资源</a></h2>
 <p>Manager 提供管理 API 和 Kubernetes 控制器。多个 Gitea 站点可以接入同一 Manager；每个 <code>GiteaSite</code> 对应一个 <code>codespace-&lt;site-name&gt;</code> 命名空间，站点的 Codespace CR、PVC、Runtime Pod、配额和网络策略位于其中。</p>
 <p>管理 Service 默认只在集群内提供，管理员可以通过端口转发、反向代理或 Ingress 访问。页面使用当前来源访问 API，因此入口地址变化不会改变认证身份；管理 Token、服务端会话和 CSRF 负责保护写操作。浏览器经 HTTPS 访问时会话 Cookie 使用 <code>Secure</code>，经本机 HTTP 端口转发时仍能完成首次配置。</p>
@@ -1297,51 +1269,36 @@ mdbook build
 <p>Image Mirror 和 Build Cache 使用文件系统存储时，管理员在创建 PVC 前选择 StorageClass，留空则使用集群默认类。创建后管理页面显示并锁定实际分配的 StorageClass。需要更换时，新建同类组件并更新站点引用；缓存可以按需重新生成，这样可以省去跨卷数据迁移。</p>
 <p><code>volumeSize</code> 表示为组件申请的卷容量，<code>maxSize</code> 控制清理时保留的缓存量。已有 PVC 只能扩容，因此管理接口拒绝缩小卷容量的请求；控制器保留运维人员在集群中单独扩大的容量。需要减少缓存占用时，调低 <code>maxSize</code>。</p>
 <p>保存文件系统缓存组件时，已有同名 PVC 必须属于当前组件，所有权冲突直接返回错误；如果管理员直接修改 CR，使声明的 StorageClass 与已有 PVC 不一致，控制器报告配置漂移。Deployment、Service、Ingress、PVC 和 PDB 使用补丁提交期望规格，使 Kubernetes 内置控制器并行更新 Status 时仍能收敛；CR Status 的身份与并发更新规则见<a href="codespace/data-model.html#%E6%A0%87%E8%AF%86%E5%B9%B6%E5%8F%91%E4%B8%8E%E6%B8%85%E7%90%86">数据模型</a>。</p>
-<p>运行方式同时决定 PVC 的接入形式：Kata 使用原始块设备，由来宾内 Agent 挂载 Docker 数据；Sysbox 和 Native 使用 Kubernetes 文件系统挂载。卷模式属于运行实现的一部分，因此由 Manager 统一推导，模板只保存运行方式这个权威事实。创建时，Manager 把模板内容和当前平台镜像引用写入 Codespace CR，使后续恢复继续采用创建时选择的运行配置。平台镜像可以是显式标签或摘要：标签用于持续更新的开发环境，摘要用于内容固定的部署。管理 API 使用 Kubernetes UID 与 <code>resourceVersion</code> 处理对象身份和并发修改；S3 密钥等独立业务 Secret 使用只写接口，出站代理作为完整运行配置由声明资源读取和编辑。</p>
-<p>管理页面提供英文、简体中文、日文和韩文，浏览器语言用于首次选择，管理员的手动选择保存在本地浏览器。四种语言使用同一组 JSON 词典，Vue 页面直接读取这些词典，Go 管理 API 也从同一目录读取词条并按 <code>Accept-Language</code> 返回本地化摘要。管理 API 同时返回稳定错误码和诊断详情：摘要面向管理员展示，诊断详情保留 Kubernetes 返回的具体原因。资源状态按 Condition 的 reason 显示本地化摘要，原始消息可在技术详情中查看；没有对应译文时直接显示原始消息。共用词典的原因是前后端面对的是同一位管理员，分别维护两套文字会产生词条遗漏和含义不一致。</p>
+<p>运行方式同时决定 PVC 的接入形式：Kata 使用原始块设备，由来宾内 Agent 挂载 Docker 数据；Sysbox 和 Native 使用 Kubernetes 文件系统挂载。Manager 根据运行方式选择卷模式，以免模板中的两项设置互相冲突。创建时，Manager 把模板内容和当前平台镜像引用写入 Codespace CR，使后续恢复继续采用创建时选择的运行配置。平台镜像可以是显式标签或摘要：标签用于持续更新的开发环境，摘要用于内容固定的部署。管理 API 使用 Kubernetes UID 与 <code>resourceVersion</code> 处理对象身份和并发修改；S3 密钥等独立业务 Secret 使用只写接口，出站代理作为完整运行配置由声明资源读取和编辑。</p>
 <p><code>CodespaceComponent</code> 定义一个 Gateway、Image Mirror 或 Build Cache。组件是集群级资源，因为多个站点可以引用同一个平台入口或缓存；它生成的 Pod、Service、NetworkPolicy、身份 Secret 和缓存卷集中在管理命名空间。站点保存组件名称和 UID，Manager 在建立控制流和投影路由时再次核对角色与 UID，因此删除后创建的同名组件不会接管旧站点关系。</p>
 <p>Gateway 提供 HTTP、WebSocket 和 SSH 入口，活动连接由接收它的副本持有，可以配置 1 到 64 个主动副本，默认运行两个。Service 把新连接分发到任意就绪副本，软反亲和性优先把副本分散到不同节点。多副本时，滚动更新允许增加一个副本且保持零不可用，PodDisruptionBudget 允许最多一个副本因计划内维护不可用；至少一个副本就绪时入口可用，少于期望副本数时管理状态显示降级。副本退出会结束其持有的连接，客户端通过可用副本重新连接。Image Mirror 和 Build Cache 各自持有单写租约并可能挂载 ReadWriteOnce 卷，因此启用时各运行一个副本，并用 Recreate 更新策略先停止旧进程再启动新进程；管理状态分别核对 Deployment 就绪与对应租约。三类组件采用不同副本策略，是为了让入口获得故障切换能力，同时保持每类缓存的写入边界简单明确。</p>
 <h3 id="实现验收点-61"><a class="header" href="#实现验收点-61">实现验收点</a></h3>
 <ul>
-<li>Manager 只连接一个 Kubernetes API。</li>
-<li>管理页面可经端口转发、HTTP 代理或 HTTPS Ingress 登录和保存，入口地址变化不需要修改 Manager 配置。</li>
-<li>不同站点的资源、凭据、配额和网络策略相互隔离。</li>
-<li>环境模板的资源名与 Gitea 环境标签完全一致，创建后名称不可编辑，说明和运行配置仍可更新。</li>
-<li>多个站点可以按同一名称和 UID 引用一个集群级环境模板。</li>
-<li>Manager、Gateway、Image Mirror、Build Cache 和 Runtime 使用同一份显式标签或摘要镜像引用。</li>
-<li>模板更新只影响之后创建的 Codespace；已有 Codespace 的停止、恢复和 Pod 重建继续使用创建时的运行快照。</li>
-<li>管理 API 对 S3 密钥等独立凭据提供只写接口；完整代理 URL 作为管理员可见的运行配置读取和编辑。</li>
-<li>管理页面为 Kata 与 Sysbox 只列出带有效隔离标签的 RuntimeClass；Native 显示集群默认运行时；环境模板和尚未创建 PVC 的 Image Mirror 或 Build Cache 选择当前仍存在的 StorageClass，已有受管 PVC 显示实际使用的 StorageClass。</li>
-<li>保存 Kata 或 Sysbox 模板时 RuntimeClass 标签需要与隔离方式一致；保存 Native 模板时 RuntimeClass 为空；环境模板和尚未创建 PVC 的缓存组件必须引用仍存在的 StorageClass，已有受管 PVC 即使集群默认类发生变化也继续保持原存储。</li>
-<li>模板保存后由控制器根据当前依赖自动进入就绪状态；依赖失效和恢复会分别更新状态。</li>
-<li>环境模板和尚未创建 PVC 的缓存组件的失效资源引用保持可见并阻止保存；已有受管 PVC 的 StorageClass 以实际卷为准，不因默认类消失阻止普通编辑。</li>
-<li>资源请求、可选上限、可选站点配额、缓存容量和时长以明确单位编辑；站点配额包含所选 Native 模板需要的扩展资源请求。</li>
-<li>关闭站点配额后不保留 Manager 管理的 <code>ResourceQuota</code>，关闭环境资源上限后 Runtime Pod 只带请求值。</li>
-<li>站点普通编辑保留已有设备配额；只有显式删除设备配额或关闭站点配额时才移除对应的 <code>ResourceQuota</code> 项。</li>
-<li>文件系统缓存组件校验 PVC 归属，控制器保留已有卷的存储类和已扩大的容量；调整缓存上限只改变清理策略。</li>
-<li>Kata 模板生成块模式 PVC，Sysbox 模板生成文件系统模式 PVC，模板中没有第二个卷模式配置来源。</li>
-<li>Native 模板生成文件系统模式 PVC 并使用默认 CRI；模板就绪状态会核对单一节点能够同时满足 Device Plugin 扩展资源，而实际放置仍由 Kubernetes 调度器决定。</li>
-<li>管理页面语言切换同时作用于导航、表单、确认框、资源状态和组件语言，并在刷新后保持。</li>
-<li>四种 JSON 词典具有相同键集合；前端请求携带当前语言，管理 API 的错误摘要来自同一组词典。</li>
-<li>管理 API 错误包含稳定代码和诊断详情，页面不依赖英文错误文字判断会话状态；动态集群诊断仍可在技术详情中查看。</li>
-<li>一个组件声明只选择 Gateway、Image Mirror 或 Build Cache 角色，控制器能从声明恢复对应工作负载。</li>
-<li>管理页面按组件配置显示期望副本数，按工作负载状态显示就绪副本数。Gateway 在多副本时创建 PDB；Image Mirror 和 Build Cache 启用时各以单副本 Recreate 方式更新，停用时各自缩容到零并保留存储和密钥。</li>
-<li>站点引用、组件证书和凭据均绑定组件 UID。</li>
+<li>工作区资源、凭据、配额和网络策略按站点隔离，共用的组件按站点 UID 区分授权。</li>
+<li>模板名就是环境标签。多个站点可引用同一模板；修改模板或升级平台后，已有实例保留创建时的运行配置和镜像引用。</li>
+<li>保存模板时核对运行方式、存储类和所需设备。运行依赖失效后，管理页面保留原选择并指出原因；恢复依赖后更新就绪状态。</li>
+<li>Kata 使用块卷，Sysbox 和 Native 使用文件系统卷；Native 的设备需求由单个节点满足，调度位置由 Kubernetes 决定。</li>
+<li>资源申请、可选上限和站点配额分别生效。编辑站点时保留已有设备配额，关闭配额后移除对应的 <code>ResourceQuota</code>。</li>
+<li>管理员可以编辑完整代理 URL；S3 密钥等独立凭据通过只写接口设置。</li>
+<li>已有缓存卷按实际归属和存储类管理，调整清理上限不会缩小 PVC；停用缓存组件时保留存储和密钥。</li>
+<li>Gateway 展示期望副本数与就绪副本数，多副本运行时通过 PDB 限制计划内驱逐。</li>
 </ul>
 <h2 id="管理交互与站点接入"><a class="header" href="#管理交互与站点接入">管理交互与站点接入</a></h2>
+<p>管理员首次打开页面时采用浏览器语言，手动切换后沿用本地选择。页面和管理 API 共用语言词典，界面按稳定的错误码判断处理方式，管理员可查看本地化摘要和原始诊断详情。</p>
 <p>资源列表区分正在等待控制器处理的新配置、暂时无法确认的状态和已确认的故障，便于管理员判断应当等待还是修改配置。窄屏下表单改为单列，较宽的表格在列表内横向滚动，避免长地址挤压状态和操作列。</p>
 <p>初次加载与保存使用独立的异步状态。保存时从当前草稿创建请求快照，成功后用服务端返回的完整资源更新列表；失败时保留编辑器、输入和未保存标记。这样版本冲突或短暂网络错误不会丢失输入，也不会因为成功写入后的额外列表请求失败而误报保存失败。</p>
 <p>新建站点时，管理员填写显示名称、Gitea 连接地址和注册令牌。Manager 先校验配额及模板、Gateway、Image Mirror、Build Cache 的名称和 UID，再向 Gitea 注册；成功后生成站点资源名，把 Manager ID 写入 GiteaSite，把运行密钥写入受管 Secret。注册令牌只用于本次调用。站点和组件的 Kubernetes 名称由服务端生成，环境模板则使用管理员填写的不可改名 Tag，原因见<a href="codespace/runtime-platform.html#%E6%8E%A7%E5%88%B6%E9%9D%A2%E4%B8%8E%E8%B5%84%E6%BA%90">控制面与资源</a>。</p>
 <p>Gitea 注册与 Kubernetes 写入分属两个系统。远程注册成功而本地保存失败时，Gitea 会保留尚未连接的 Manager，管理员可在 Gitea 删除该记录；本次管理请求返回保存错误，不自动重新注册，以免产生多个身份。</p>
 <p>站点连接地址用于 Manager 控制面请求，可以填写集群可达的内部地址；Gitea 返回的规范 Web 地址经身份检查后写入 Status，供用户入口使用。站点 CA 留空时使用系统信任库，填写时追加 PEM 证书。编辑站点保留 Manager 身份和凭据引用，并先使用原凭据、新地址和新 CA 检查身份，成功后才更新资源，因此连接配置失效不会覆盖仍可用的旧配置。</p>
-<p>Manager 按站点复用 Gitea 客户端和 HTTP Transport。构造时核对凭据 Secret 的 UID、所有权、删除状态和密钥内容；缓存身份包含站点 UID、连接地址、规范地址、Manager 身份、凭据引用和 CA。客户端缓存采用一分钟绝对有效期，并合并并发首次读取，降低 Secret 读取与 TLS 建连开销，同时使凭据和 CA 更新在有限时间内生效。注册与管理连通性检查使用独立连接，因为它们需要验证尚未保存的输入。</p>
+<p>Manager 按站点复用 Gitea 客户端和 HTTP Transport。构造时核对凭据 Secret 的 UID、所有权、删除状态和密钥内容；缓存身份包含站点 UID、连接地址、规范地址、Manager 身份、凭据引用和 CA。客户端缓存采用短期绝对有效期，并合并并发首次读取，降低 Secret 读取与 TLS 建连开销，同时使凭据和 CA 更新在有限时间内生效。注册与管理连通性检查使用独立连接，因为它们需要验证尚未保存的输入。</p>
 <h3 id="实现验收点-62"><a class="header" href="#实现验收点-62">实现验收点</a></h3>
 <ul>
+<li>切换语言并刷新后，导航、表单、状态与 API 错误摘要使用同一语言。</li>
 <li>资源状态对应当前配置版本；等待处理和暂时无法确认分别显示，原始诊断可查。</li>
 <li>窄屏下可查看完整地址并使用行操作；多行直连目标支持连续输入和粘贴，保存后按条目展示。</li>
 <li>保存失败后保留表单输入与未保存状态；成功后直接使用写接口返回的资源更新列表。</li>
 <li>注册前完成本地依赖校验，注册令牌只用于远程调用，运行密钥写入站点拥有的 Secret。</li>
-<li>站点与组件资源名由服务端生成；模板 Tag 在创建时确定，普通编辑保留现有身份。</li>
+<li>站点与组件资源名由服务端生成；模板标签 在创建时确定，普通编辑保留现有身份。</li>
 <li>注册成功而本地保存失败时返回明确错误，Gitea 中的未连接 Manager 可由管理员删除。</li>
 <li>站点内部连接地址与规范 Web 地址可不同；身份检查失败时旧地址、CA 和凭据引用保持不变。</li>
 <li>同一有效缓存期内复用站点客户端；身份或连接配置改变时使用新客户端，到期后重新读取 Secret。</li>
@@ -1351,7 +1308,7 @@ mdbook build
 <p>Runtime Pod 使用平台镜像，Agent 作为 PID 1 启动专属 Docker、准备工作区、创建 Dev Container、执行生命周期命令并提供访问 RPC。Manager 与 Agent 使用同一镜像统一发布和审计，但分别运行于独立 Pod；用户镜像运行在 Runtime 内的 Docker 中。Agent 通过内部 RPC 取得操作与授权，Kubernetes 资源由 Manager 管理。</p>
 <p>环境模板显式选择 Kata、Sysbox 或 Native 隔离方式。Kata 与 Sysbox 绑定已标记的 RuntimeClass，Native 使用集群默认 CRI。运行依赖失效时保留原选择并报告错误，因为自动切换会改变隔离语义和设备可见范围。</p>
 <p>Kata 与 Native 在 dockerd 启动前准备 Runtime 私有 cgroup v2 层级：把根组进程移入 <code>init</code> 子组，再启用已委托的控制器，使内部容器能够建立有效的 domain 子组并继续受 Runtime 上限约束。Native 先将已有私有挂载设为可写；Sysbox 使用自身提供的进程分组。准备与 Docker 就绪共用有限启动时间，权限或层级错误进入操作失败清理。该流程同时适用于 systemd 与普通 Dev Container 镜像。</p>
-<p>PID 1 监督 Agent 工作进程，工作进程同时监控专属 Docker 的存活状态。Docker 意外退出时撤销访问目标并结束工作进程，使空闲实例也能及时暴露引擎故障；主动关停则按正常退出处理。受控关停先关闭访问并停止 Docker，再释放 Journal 锁及来宾卷，使持久数据的写入先于卷卸载结束。Docker 自身使用 30 秒关闭容器，Agent 最多等待 Docker 35 秒，超时后终止其进程组；PID 1 给工作进程 50 秒关停时间，Pod 保留 60 秒终止宽限期，逐层留出收尾时间。</p>
+<p>PID 1 监督 Agent 工作进程，工作进程同时监控专属 Docker 的存活状态。Docker 意外退出时撤销访问目标并结束工作进程，使空闲实例也能及时暴露引擎故障；主动关停则按正常退出处理。受控关停先关闭访问并停止 Docker，再释放 Journal 锁及来宾卷，使持久数据的写入先于卷卸载结束。Docker、Agent、PID 1 和 Pod 使用逐层递增的关停预算；上层预算覆盖下层清理，超时后终止仍未退出的进程组，确保卷卸载不会抢在持久数据写入之前。</p>
 <h4 id="实现验收点-63"><a class="header" href="#实现验收点-63">实现验收点</a></h4>
 <ul>
 <li>Runtime 使用专属 Docker，并通过内部 RPC 接收操作和发布运行事实；节点容器引擎与 Kubernetes API 的凭据留在各自管理边界。</li>
@@ -1361,19 +1318,19 @@ mdbook build
 <li>受控关停在 Docker 停止后释放 Journal 锁和来宾卷；操作取消时结束容器清理请求并交由 Agent 停止专属 Docker。</li>
 </ul>
 <h3 id="web-ide-交付与启动"><a class="header" href="#web-ide-交付与启动">Web IDE 交付与启动</a></h3>
-<p>Web IDE 由环境模板中的镜像决定，空镜像表示关闭。管理页面提供官方镜像建议，也允许填写遵循同一协议的第三方镜像。Manager 校验 OCI 元数据、默认选项和管理员输入，创建和恢复使用该 Codespace 已确认的镜像引用与选项快照；保存语义见<a href="codespace/data-model.html#%E5%B9%B3%E5%8F%B0%E6%95%B0%E6%8D%AE">平台数据</a>，官方镜像与更新规则见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md">Provider 概览</a>。</p>
+<p>Web IDE 由环境模板中的镜像决定，空镜像表示关闭。管理页面提供默认镜像建议，也允许填写遵循同一协议的第三方镜像。Manager 校验 OCI 元数据、默认选项和管理员输入，创建和恢复使用该 Codespace 已确认的镜像引用与选项快照；保存语义见<a href="codespace/data-model.html#%E5%B9%B3%E5%8F%B0%E6%95%B0%E6%8D%AE">平台数据</a>，Provider 的清单、镜像和快速变动的版本信息以 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md">Provider 概览</a>为准。</p>
 <p>Provider 镜像交付程序文件，Kubernetes 通过 <code>image</code> volume 将镜像中的 <code>/provider</code> 只读挂载到 Runtime，Agent 再把同一程序目录只读映射到主 Dev Container。官方镜像以 <code>scratch</code> 为基础并按支持的架构打包程序，编辑器实际使用 Dev Container 的运行环境。这样程序文件可以复用节点镜像存储，交付方式与用户镜像构建缓存分离。Bundle 格式、运行库与远程用户读取和执行权限由 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md">Provider 开发指南</a>定义。</p>
-<p>程序文件随 Pod 挂载，Pod 替换时按保存的镜像引用重新取得；设置、扩展、插件和会话保存在 Codespace PVC。标签引用可取得新发布的内容，显式摘要保持内容固定；运行中的 Pod 保留已挂载的镜像。</p>
+<p>程序文件随 Pod 挂载，Pod 替换时按保存的镜像引用重新取得；需要跨启动保存的设置和扩展由 Provider 写入持久目录。标签引用可取得新发布的内容，显式摘要保持内容固定；运行中的 Pod 保留已挂载的镜像。</p>
 <p>Agent 校验程序清单后，把模板 <code>options</code> 与标准 Dev Container 的 <code>customizations.&lt;provider&gt;</code> 交给适配器，由它负责合并配置、初始化和管理编辑器进程。镜像拉取或挂载失败会阻止 Runtime 主容器启动；此后的清单校验、<code>prepare</code> 或启动提交失败只影响 Web IDE，并记录操作日志。清单和 <code>prepare</code> 成功且 Docker 接受后台 <code>serve</code> 执行后发布 Workspace Endpoint。编辑器尚未监听或正在重启时，当前请求返回暂时不可用，随后可以自然恢复。</p>
-<p>官方 Provider 在首次创建时应用用户设置和扩展、插件的初始配置。恢复时保留用户修改，同时按提供方约定刷新运行配置和随镜像交付的资源，使持久化配置与当前程序保持匹配。具体行为见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/vscode/README.md">VS Code 指南</a>和 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/dsh/README.md">DSH 指南</a>。</p>
+<p>Provider 根据自身能力初始化编辑器、扩展或桌面环境，恢复时读取工作区中已保存的数据。各 Provider 的具体行为以 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md">Provider 概览</a>及其指南为准，运行平台按统一的清单、适配器和端点协议接入。</p>
 <h4 id="实现验收点-64"><a class="header" href="#实现验收点-64">实现验收点</a></h4>
 <ul>
 <li>模板解析展示提供方、版本、平台与镜像引用，默认选项和保存的选项均通过镜像 Schema 校验；已有 Codespace 沿用自己的镜像引用和配置。</li>
 <li>启用 Web IDE 时，Kubernetes 在主容器启动前挂载程序镜像；主 Dev Container 的远程用户可以读取和执行只读程序，Pod 替换保留 PVC 中的用户数据。</li>
 <li>清单校验或适配器启动失败只影响本次 Web IDE，SSH 等基础访问按自身启动结果提供服务。</li>
 <li><code>prepare</code> 成功且 Docker 接受后台 <code>serve</code> 后发布 Endpoint；请求在编辑器开始监听后成功，Codespace 状态保持独立。</li>
-<li>恢复保留用户修改；VS Code 刷新扩展市场配置、补充缺失的默认设置并落实遥测设置，随镜像交付的扩展和语言包在内容变化时更新。</li>
-<li>编辑器退出后由 Provider 重启，终止信号结束其进程循环。</li>
+<li>恢复保留用户修改；Provider 按自身指南刷新默认设置和随镜像交付的资源，不覆盖用户持久化配置。</li>
+<li>Provider 负责所启动进程的退出与重启策略，平台可独立提供 SSH 和端口服务。</li>
 <li>浏览器访问通过 Gateway 完成身份与来源校验；程序布局、输入与启动行为符合 Provider 开发指南。</li>
 </ul>
 <h3 id="native-设备与-cdi"><a class="header" href="#native-设备与-cdi">Native 设备与 CDI</a></h3>
@@ -1410,7 +1367,7 @@ mdbook build
 </ul>
 <h3 id="授权环境与平台命令"><a class="header" href="#授权环境与平台命令">授权环境与平台命令</a></h3>
 <p>启用 Gitea CLI 时，Agent 把平台镜像中与 Runtime 架构一致、已校验的程序只读挂载到主 Dev Container，在创建和恢复的运行时准备阶段安装命令入口和 Bash、Zsh、Fish 补全。入口读取当前授权文件后执行 CLI。站点地址和更新提示设置在容器创建时注入，Token 与用户 Secret 由本次授权文件和命令环境提供，使授权变化、CLI 更新与项目镜像构建缓存分离。</p>
-<p>Agent 在首次创建和每次恢复的容器启动前，从同一份授权变量生成 <code>/var/lib/gitea-codespace/environment/env.sh</code> 和 <code>systemd.env</code>，分别供 shell/CLI 与 systemd <code>EnvironmentFile</code> 读取。环境目录只读挂载，文件原子替换后新进程读取本次授权。shell 文件最终由实际远程用户持有，systemd 文件由 root 持有，权限均为 <code>0600</code>；只包含文件引用的公共服务配置以 <code>0644</code> 单文件挂载到 <code>/etc/systemd/system/service.d/60-gitea-codespace-environment.conf</code>，保留镜像其他配置。</p>
+<p>Agent 在首次创建和每次恢复的容器启动前，从同一组授权变量生成 <code>/var/lib/gitea-codespace/environment/env.sh</code> 和 <code>systemd.env</code>，分别供 shell/CLI 与 systemd <code>EnvironmentFile</code> 读取。环境目录只读挂载，文件原子替换后新进程读取本次授权。shell 文件最终由实际远程用户持有，systemd 文件由 root 持有，权限均为 <code>0600</code>；只包含文件引用的公共服务配置以 <code>0644</code> 单文件挂载到 <code>/etc/systemd/system/service.d/60-gitea-codespace-environment.conf</code>，保留镜像其他配置。</p>
 <p>systemd 文件使用其原生引号与转义规则，保留多行、末尾换行、空白、特殊字符及空值。非法 UTF-8、NUL、Unicode 非字符和 BOM 在写入前返回只含变量名及原因的错误。系统管理器在切换服务身份前读取文件，因此所有系统级服务，包括设置 <code>User=</code> 的服务，都处于工作区授权范围内；服务自身配置的覆盖关系继续遵循 systemd 语义。该文件服务于系统级服务进程，PID 1 自身及独立用户管理器的环境具有不同语义。</p>
 <p>SSH、Web IDE 和生命周期命令由 Agent 显式传入授权变量，登录 shell 通过 profile 读取文件。Kata、Sysbox、Native 共用此挂载，Compose 只应用于主服务。每次恢复在容器启动前使用实例 Secret 快照和新签发的运行期 Token 生成环境文件，使系统服务首次启动即可取得与 SSH、Web IDE 相同的值。凭据来源与生命周期见 <a href="codespace/gitea-server.html#%E5%87%AD%E6%8D%AE%E9%85%8D%E7%BD%AE%E4%B8%8E%E5%90%8E%E5%8F%B0%E4%BB%BB%E5%8A%A1">Gitea 服务端</a>。</p>
 <h4 id="实现验收点-67"><a class="header" href="#实现验收点-67">实现验收点</a></h4>
@@ -1427,7 +1384,7 @@ mdbook build
 <p><code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 属于首次创建，<code>initializeCommand</code> 与 <code>postStartCommand</code> 在创建和恢复执行。<code>postAttachCommand</code> 用于通过身份、请求和目标检查的有效连接；启用 Web IDE 后，每次创建或恢复启动提供方也计为一次平台连接。Web IDE 和其 <code>postAttachCommand</code> 的失败记录日志，基础访问能力独立决定环境是否 ready。Agent 持久化当前操作的开始及结果，使 Manager 重连只重复上报而不重放同一次命令；执行结果未知时报告错误并进入生命周期清理。</p>
 <p><code>${localEnv:VAR}</code> 和 <code>${env:VAR}</code> 与 <code>initializeCommand</code> 共用 Agent 明确提供的宿主环境：<code>HOME</code>、<code>USER</code>、<code>LOGNAME</code>，以及已设置的 <code>PATH</code>、<code>SHELL</code>、<code>SSL_CERT_FILE</code>、<code>NODE_EXTRA_CA_CERTS</code> 和模板标准代理变量。Git 的进程级配置同时提供当前 Gitea 的 HTTP helper、SSH 命令和 CA 路径，使宿主初始化命令中的 Git 操作取得与初始克隆相同的授权；这些配置引用外层凭据文件，Token 正文仍保存在内存卷。CA 合并方式见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>；显式选择环境变量避免把 Pod 中的控制面身份带入仓库命令。<code>${devcontainerId}</code> 从 Codespace 稳定身份生成，重建后保持不变。</p>
 <p>Compose 未声明 <code>workspaceFolder</code> 时使用 <code>/</code>。服务与容器保持一对一映射，使 <code>db:5432</code> 指向对应服务，而普通端口和 localhost 指向主容器。映射缺失或目标不唯一时在用户生命周期命令前报错，因为端口转发需要确定目标；该映射属于 Runtime 内部状态。</p>
-<p>生命周期输出使用 <a href="codespace/rpc-spec.html#%E6%93%8D%E4%BD%9C%E6%97%A5%E5%BF%97">操作日志协议</a>规定的脱敏及队列预算。需要返回正文的元数据查询分别限制 stdout、stderr 为 1 MiB。取消生命周期操作会关闭 Docker 连接、停止专属 Docker 并结束当前执行循环，由 Manager 确认旧 Pod 停止后推进后续操作；普通访问断连只结束相应会话。</p>
+<p>生命周期输出使用 <a href="codespace/rpc-spec.html#%E6%97%A5%E5%BF%97%E4%B8%8E%E8%BF%90%E8%A1%8C%E6%9C%9F%E4%BA%8B%E4%BB%B6">操作日志协议</a>中的脱敏与有界队列规则。需要返回正文的元数据查询分别限制 stdout、stderr 为 1 MiB。取消生命周期操作会关闭 Docker 连接、停止专属 Docker 并结束当前执行循环，由 Manager 确认旧 Pod 停止后推进后续操作；普通访问断连只结束相应会话。</p>
 <h4 id="实现验收点-68"><a class="header" href="#实现验收点-68">实现验收点</a></h4>
 <ul>
 <li>标准配置、Feature 输入、依赖排序和锁定结果保持一致，无法满足的依赖在构建前明确失败。</li>
@@ -1478,16 +1435,24 @@ mdbook build
 <li>平台 CA 更新只替换自有区段，原有系统和用户证书保持有效；Compose 附属服务使用自身证书配置，Feature 构建使用构建镜像自身信任。</li>
 <li>组件身份验证继续使用独立证书、私钥和根池，公开出站 CA 仅服务于相应 TLS 访问。</li>
 </ul>
+<h2 id="运行诊断"><a class="header" href="#运行诊断">运行诊断</a></h2>
+<p>环境模板的调试开关随新实例的运行配置保存。启用后，Manager 在状态变化和清理前核对 Pod 与 PVC 身份，采集状态、相关事件以及普通容器和初始化容器的可用日志。发生重启时还会尝试获取上次运行的日志。先采集状态，再在剩余时间内读取日志，这样即使节点暂时无响应，仍有机会保留调度和退出原因。</p>
+<p>同一阶段没有变化的状态会跳过重复采集。诊断与常规运行输出使用同一条<a href="codespace/rpc-spec.html#%E6%97%A5%E5%BF%97%E4%B8%8E%E8%BF%90%E8%A1%8C%E6%9C%9F%E4%BA%8B%E4%BB%B6">日志通道</a>，只在核对资源归属后附加详细信息，避免混入同名替换资源的日志。</p>
+<h3 id="实现验收点-71"><a class="header" href="#实现验收点-71">实现验收点</a></h3>
+<ul>
+<li>修改模板的调试开关只影响新建实例，原实例恢复时沿用创建时的选择。</li>
+<li>调试开启时能查看可取得的 Pod、卷和容器诊断，单次采集超时后资源清理继续进行。</li>
+</ul>
 <h2 id="运行资源统计"><a class="header" href="#运行资源统计">运行资源统计</a></h2>
 <p>运行资源统计用于展示当前 Runtime 的使用情况，采集失败只影响统计刷新。Manager 在内存中组合 Kubernetes 与 Agent 的观察结果，仍通过现有 <code>RuntimeResourceUsage</code> 上报 CPU、内存、磁盘和一个采样时间。来源选择属于运行平台职责，Gitea 继续消费完整统计结果并按原有规则使过期数据失效。</p>
 <p>CPU 和内存使用量优先采用 Metrics API 中当前 Pod 的 <code>runtime</code> 容器统计，包括 Agent、内部 Docker 和 Dev Container 的运行开销；初始化容器不参与这一口径。CPU 使用量以 millicores 表示，内存使用量采用 working set。上限优先读取该 Pod 实际的 <code>resources.limits</code>，成功读取且未设置上限时报告零，表示未限制。资源请求是调度依据，Node 容量是共享能力，两者都不能代表实例上限。</p>
 <p>Agent 为 Kubernetes 指标缺失提供回退。它在启动时根据 cgroup v2 路径和私有挂载信息确定 Runtime 层级根目录；采样与失败诊断复用该范围，使进程迁入 <code>init</code> 或 Sysbox 的 <code>init.scope</code> 后仍包含内部 Docker 和 Dev Container。CPU 使用量来自相邻两次 <code>usage_usec</code> 的差值，首个样本仅建立基线；内存使用量为 <code>max(memory.current - inactive_file, 0)</code>，使口径接近 Kubernetes working set。CPU、内存和磁盘分别采样，单项失败保留其他有效结果。上限读取失败表示该项缺失，只有明确的 <code>max</code> 才表示未限制。失败与恢复按状态变化记录日志，便于诊断而不重复输出相同错误。</p>
 <p>Dev Container 的 <code>hostRequirements</code> 接收同一个 Runtime 资源范围，仓库配置检查与 Feature 合并后的检查保持一致。声明 CPU 要求时，同时检查进程可用 CPU 数与 cgroup 配额；声明内存要求时，比较 cgroup 上限和可见系统内存中的较小值，明确未限制时使用可见系统内存。声明了要求但无法读取对应能力时给出明确错误，避免把无法确认的能力当成满足条件。</p>
 <p>磁盘统计面向工作区所在的数据文件系统。Agent 用 <code>statfs</code> 读取容量 <code>Blocks * Bsize</code> 与可用空间 <code>Bavail * Bsize</code>；Manager 从 kubelet Summary 读取匹配当前 Pod UID、<code>data</code> 卷和当前 PVC 身份的文件系统容量与可用空间。Kata 的原始块卷由来宾内 Agent 挂载，因此该模式使用 Agent 的文件系统观察。</p>
-<p>最终磁盘容量优先采用 Agent 的有效容量，Agent 缺失时采用 kubelet 容量；可用空间取两者有效观察的最小值，仅一方有效时采用该方。现有协议继续上报 <code>disk.limit_bytes = 容量</code>、<code>disk.used_bytes = 容量 - 可用空间</code>，所以显示的是不可供普通用户分配的空间，包含文件系统预留空间，而不是逐文件累加的大小。可用空间为零是有效的磁盘已满结果，缺失值则不参与比较。PVC 申请容量不代表剩余空间；共享文件系统的剩余空间也不代表该实例独享的配额。保留这些区别，才能避免显示比实际可写空间更多的余量。</p>
-<p>Manager 每 30 秒批量请求一次 PodMetrics，每 60 秒按相关节点去重请求一次 Summary。请求超时为 10 秒，同时最多执行四个采集请求；上报路径只读取进程内缓存。Metrics API 或 kubelet 卷统计不可用时，仍可用 Agent 数据完成上报，依赖恢复后自然重新采用 Kubernetes 结果。</p>
-<p>缓存按来源和指标保留真实采样时间，并绑定 Codespace、站点、Pod、PVC 和操作版本。同一来源只接收时间更新的观察；单项样本、上限和已发布快照都在采样时间达到 120 秒时过期，避免同一数据在组合与发布阶段得到不同的有效性判断。组合时 CPU、内存、磁盘及必要的上限都必须有有效来源，最终 <code>observed_unix</code> 取所有参与计算的最早时间。来源切换或不同采集周期使这个时间尚未前进时，继续返回上一份仍有效的完整快照，直到新的完整观察可以发布。因此页面按最慢的有效来源刷新；各站点清理自己的样本，运行身份改变后重新建立统计。</p>
-<h3 id="实现验收点-71"><a class="header" href="#实现验收点-71">实现验收点</a></h3>
+<p>最终磁盘容量优先采用 Agent 的有效容量，Agent 缺失时采用 kubelet 容量；可用空间取两者有效观察的最小值，仅一方有效时采用该方。Manager 上报 <code>disk.limit_bytes = 容量</code>、<code>disk.used_bytes = 容量 - 可用空间</code>，所以显示的是不可供普通用户分配的空间，包含文件系统预留空间，而不是逐文件累加的大小。可用空间为零是有效的磁盘已满结果，缺失值则不参与比较。PVC 申请容量不代表剩余空间；共享文件系统的剩余空间也不代表该实例独享的配额。保留这些区别，才能避免显示比实际可写空间更多的余量。</p>
+<p>Manager 按不同采集周期批量请求 PodMetrics，并按相关节点去重请求 Summary。每次采集都有独立超时和并发上限，上报路径只读取进程内缓存。Metrics API 或 kubelet 卷统计不可用时，仍可用 Agent 数据完成上报，依赖恢复后自然重新采用 Kubernetes 结果。</p>
+<p>缓存按来源和指标保留真实采样时间，并绑定 Codespace、站点、Pod、PVC 和操作版本。同一来源只接收时间更新的观察；样本、上限和已发布快照使用统一有效期，避免同一数据在组合与发布阶段得到不同的有效性判断。组合时 CPU、内存、磁盘及必要的上限都必须有有效来源，最终 <code>observed_unix</code> 取所有参与计算的最早时间。来源切换或不同采集周期使这个时间尚未前进时，继续返回上一份仍有效的完整快照，直到新的完整观察可以发布。因此页面按最慢的有效来源刷新；各站点清理自己的样本，运行身份改变后重新建立统计。</p>
+<h3 id="实现验收点-72"><a class="header" href="#实现验收点-72">实现验收点</a></h3>
 <ul>
 <li>Kubernetes 可用时使用当前 <code>runtime</code> 容器的 CPU 和内存统计；缺失时分别回退到有效 Agent 样本。</li>
 <li>上限来自成功读取的当前 Pod 配置或有效 Agent cgroup 观察；明确未限制与读取失败具有不同结果。</li>
@@ -1495,69 +1460,47 @@ mdbook build
 <li>Agent 迁入子组后仍统计整个 Runtime；仓库与 Feature 的 <code>hostRequirements</code> 按同一范围核对能力，必要观察缺失时返回明确错误。</li>
 <li>两方磁盘可用空间取最小值，零余量保持为已满；Kata 块卷使用来宾内文件系统观察。</li>
 <li>多个 Runtime 位于同一节点时，每轮只请求一次该节点 Summary；上报不发起指标采集请求。</li>
-<li>乱序观察保留较新的同源样本；采样满 120 秒时统一过期，Pod 或 PVC 替换后重新建立统计，不同站点的缓存清理互不影响。</li>
+<li>乱序观察保留较新的同源样本；样本超过统一有效期后重新采集，Pod 或 PVC 替换后重新建立统计，不同站点的缓存清理互不影响。</li>
 <li>发往 Gitea 的统计始终是现有字段组成的完整快照，时间由真实来源决定，采集失败不会改变生命周期状态。</li>
 </ul>
 <h2 id="gateway-与访问"><a class="header" href="#gateway-与访问">Gateway 与访问</a></h2>
-<p>Gateway 提供 HTTP/WebSocket、SSH 和 SFTP 入口。Manager 使用 Codespace CR UID 生成域名与 SSH 用户名中的外部别名，并向 Gitea 上报 HTTP URL、SSH URI 和工作目录；Gitea 根据这些信息生成认证入口与编辑器链接，职责见<a href="codespace/rpc-spec.html#gitea-%E6%8E%A7%E5%88%B6%E9%9D%A2">控制面协议</a>。Gateway 从路由快照将别名解析为 Site UID 与数字 Codespace ID，按请求校验访问权限，新建到 Agent 的数据流时取得短期票据并通过 mTLS 直连。这样地址映射与实际资源由同一平台维护，Manager 不转发用户数据。</p>
-<p>HTTP 与 SSH 服务启动前初始化同一份路由存储。Open Token 兑换、浏览器会话、公开 Endpoint 和 SSH 连接均核对当前路由的站点 UID。HTTP 成功授权缓存 30 秒，并合并同一授权的并发查询。共享查询具有独立的 10 秒预算，每个请求可以取消自己的等待；因此浏览器取消一个资源请求时，其他正在等待同一次授权的请求仍能取得结果。明确拒绝会清除同一目标和身份的已缓存授权。查询暂时失败时，等待者收到错误，已有授权仍按原期限到期。允许结果、并发查询、用户身份与连接限制都包含站点 UID，因为不同 Gitea 实例可能分配相同数字用户或仓库 ID。</p>
+<p>Gateway 提供 HTTP/WebSocket、SSH 和 SFTP 入口。Manager 使用 Codespace CR UID 生成域名与 SSH 用户名中的外部别名，并向 Gitea 上报 HTTP URL、SSH URI 和工作目录；Gitea 根据这些信息生成认证入口与编辑器链接，职责见<a href="codespace/rpc-spec.html#managerservice">控制面协议</a>。Gateway 从路由快照将别名解析为 Site UID 与数字 Codespace ID，按请求校验访问权限，新建到 Agent 的数据流时取得短期票据并通过 mTLS 直连。这样地址映射与实际资源由同一平台维护，Manager 不转发用户数据。</p>
+<p>HTTP 与 SSH 服务启动前初始化同一份路由存储。Open Token 兑换、浏览器会话、公开 Endpoint 和 SSH 连接均核对当前路由的站点 UID。HTTP 成功授权在有限时间内缓存，并合并同一授权的并发查询。共享查询有独立预算，每个请求可以取消自己的等待；因此浏览器取消一个资源请求时，其他正在等待同一次授权的请求仍能取得结果。明确拒绝会清除同一目标和身份的已缓存授权。查询暂时失败时，等待者收到错误，已有授权仍按原期限到期。允许结果、并发查询、用户身份与连接限制都包含站点 UID，因为不同 Gitea 实例可能分配相同数字用户或仓库 ID。</p>
 <p>运行中的 HTTP 与 SSH 连接通过定期授权复核收敛权限变化。明确拒绝会结束对应访问；查询暂时失败则记录诊断并在下一周期重试，避免控制面短暂故障中断 Shell、WebSocket 或 SSH 转发连接。新的访问仍需成功授权；需要实时授权或签票而服务暂时不可用时，HTTP 返回 <code>503</code>，SSH 本次认证失败但不计为错误密钥。站点或 Pod 身份失效、运行许可到期和用户主动关闭分别按各自生命周期结束连接，因此保留已有连接不等于延长 Gateway 的运行许可。</p>
 <p>Gateway 按端点子域名选择 HTTP 路由。<code>/.gitea-codespace/open</code> 用于登录兑换，<code>/.gitea-codespace/ports/</code> 前缀和 <code>/.gitea-codespace/port-session</code> 用于打开转发端口。其余路径交给当前应用，保留原始编码、重复斜杠和末尾斜杠，因为这些字符可能参与路由匹配。找不到当前端点时返回 <code>404</code>，登录兑换成功后回到同源应用路径或根路径。</p>
 <p>浏览器打开入口后取得由 Gateway 组件独立的 32 字节会话密钥认证加密的 Cookie。所有副本挂载同一组件密钥，因此任意副本都能校验会话的站点、用户、Codespace 和端点，并在本进程建立连接计数。Workspace 请求通过授权与路由校验后续期 Cookie；活动的 WebSocket、SSE 等请求保持会话，最后一个请求结束后开始计算空闲时间。旧 Cookie 超过签发期限时，Gateway 根据本地状态或 Manager 汇总的活动确认 Workspace 会话仍然有效，再接受请求并续期，使持续使用工作区的用户能够继续发起新请求。</p>
 <p>应用端口会话保持固定有效期，并按自身请求记录空闲状态；应用端口流量不延长 Workspace 会话，因为访问转发服务与使用编辑器是不同的活动。并发与连接上限继续按副本计算，用于保护单个进程资源，而不作为站点配额。</p>
-<p>CLI、VS Code 和 DSH 的端口结果同时提供直接地址 <code>url</code> 与打开地址 <code>open_url</code>。Manager 将当前工作区公开地址作为 <code>CODESPACE_WEB_URL</code> 注入 Runtime，并经现有环境文件提供给 Dev Container 及 systemd 服务；Agent 查询时派生应用地址，端口声明只保存身份与转发属性。端口 ID 保留 Compose 服务归属，因此相同数字端口对应多个服务时，编辑和删除使用 ID 精确定位，避免操作另一个容器的服务。</p>
-<p>打开地址位于 Workspace 的 <code>/.gitea-codespace/ports/&lt;endpoint_id&gt;</code>，由 Gateway 直接处理。公开端口直接跳转应用地址；私有端口先验证 Workspace Cookie、工作区授权和目标端口授权，再把既有格式的短期加密会话票据放入受 CSP 限制的表单，通过 POST 送到目标域名的 <code>/.gitea-codespace/port-session</code>。目标 Gateway 核对 Workspace 来源、实例及端口绑定、当前授权，然后设置独立的 Host-only Cookie 并跳转应用根路径。这使应用与 IDE 继续使用不同来源，同时允许同一浏览器沿用已认证身份。票据使用现有待连接会话的 30 秒期限，可由同一 Gateway 的其他副本验证；它是短期凭据而非一次性授权码。表单页面禁止缓存，地址及 CLI、IDE 查询结果均只包含普通 URL。</p>
+<p>CLI 和支持端口管理的 Provider 的端口结果同时提供直接地址 <code>url</code> 与打开地址 <code>open_url</code>。Manager 将当前工作区公开地址作为 <code>CODESPACE_WEB_URL</code> 注入 Runtime，并经现有环境文件提供给 Dev Container 及 systemd 服务；Agent 查询时派生应用地址，端口声明只保存身份与转发属性。端口 ID 保留 Compose 服务归属，因此相同数字端口对应多个服务时，编辑和删除使用 ID 精确定位，避免操作另一个容器的服务。</p>
+<p>打开地址位于 Workspace 的 <code>/.gitea-codespace/ports/&lt;endpoint_id&gt;</code>，由 Gateway 直接处理。公开端口直接跳转应用地址；私有端口先验证 Workspace Cookie、工作区授权和目标端口授权，再把加密会话票据放入受 CSP 限制的表单，通过 POST 送到目标域名的 <code>/.gitea-codespace/port-session</code>。目标 Gateway 核对 Workspace 来源、实例及端口绑定、当前授权，然后设置独立的 Host-only Cookie 并跳转应用根路径。这使应用与 IDE 继续使用不同来源，同时允许同一浏览器沿用已认证身份。票据使用端口会话配置的有效期，可由同一 Gateway 的其他副本验证；有效期内可重复验证，与从 Gitea 打开时使用的一次性授权码不同。表单页面禁止缓存，地址及 CLI、IDE 查询结果均只包含普通 URL。</p>
 <p>没有有效 Workspace Cookie 的浏览器直接前往目标端口，再沿用该端口原有的 Gitea 认证流程。路由发布是异步的，地址可以在路由到达 Gateway 前查询到；此时打开入口明确返回端口尚不可用，用户可以重试。IDE 点击时立即打开新标签页，复制使用相同打开地址；公开端口额外提供直接地址，便于分享。查询地址本身不创建会话，应用端口的访问仍遵循自身活动语义。</p>
-<p>每个 Gateway 副本使用稳定的实例标识，每 10 秒报告一次完整活动状态。同时只等待一份报告的确认，期间发生的变化合并到下一份报告中。5 秒未获确认即重连，30 秒运行许可从对应报告发出时计算。重连后仍使用递增序号，Manager 以新报告替换同一副本的旧报告，防止旧连接延迟退出时清除新状态。</p>
+<p>每个 Gateway 副本使用稳定的实例标识，按固定周期报告完整活动状态。同时只等待一份报告的确认，期间发生的变化合并到下一份报告中。确认超时后重连，运行许可从对应报告发出时计算。重连后仍使用递增序号，Manager 以新报告替换同一副本的旧报告，防止旧连接延迟退出时清除新状态。</p>
 <p>控制流短暂中断时，Gateway 在剩余许可期内保持就绪，Manager 暂停根据失联副本的活动判断空闲。配置相同的重连复用监听器和用户连接，只有目标发生变化的路由需要更新。许可到期或组件身份被撤销时，Gateway 退出就绪状态并关闭监听器和现有连接。</p>
 <p>Manager 按当前路由筛选活动，完整校验后一次更新实例连接数和工作区浏览器会话。两者来自同一份报告，但用途不同：自动停止依据实例是否有活动连接，浏览器续期则核对具体会话的身份与最后活动时间。这样，报告中某一项无效时，两种判断仍使用上一份有效数据。</p>
 <p>Manager 按组件 UID、站点的 Gateway UID 和实例的站点 UID 查找路由候选，只向已验证的站点发布归属、Pod 和访问目标均有效的实例。签发票据前实时核对站点、实例、Pod UID 和目标版本，避免旧快照向已停止或已替换的目标授权。</p>
-<p>Gitea 的 <code>CheckManager</code> 短暂超时、不可用或限流时，已验证且配置未变的站点进入 <code>Unknown</code>。Manager 在临时失败后等待 5 秒再检查，路由保留期从首次转入 <code>Unknown</code> 起最多 60 秒，重试和 Leader 切换沿用原期限。只有当前控制流先前已发布、现在仍完全相同的路由可以保留，避免一次超时切断整站连接。新调度和实时授权等待验证恢复。站点禁用、删除、身份冲突或实例停止、Pod 更换时，Manager 立即撤回受影响的路由。</p>
+<p>Gitea 的 <code>CheckManager</code> 短暂超时、不可用或限流时，已验证且配置未变的站点进入 <code>Unknown</code>。Manager 按重试间隔再次检查，路由只在有限保留期内继续提供服务，重试和 Leader 切换沿用同一保留期限。只有当前控制流先前已发布、现在仍完全相同的路由可以保留，避免一次超时切断整站连接。新调度和实时授权等待验证恢复。站点禁用、删除、身份冲突或实例停止、Pod 更换时，Manager 立即撤回受影响的路由。</p>
 <p>Gateway SSH 主机密钥由 Manager 生成，私钥保存在 Kubernetes Secret 中。轮换时 Manager 更新当前组件拥有的 Secret，凭据资源版本随 Pod 模板变化并触发 Gateway 滚动更新，再发布新的公钥指纹。会话密钥保持稳定，使已有浏览器会话在主机密钥轮换后仍可验证。使用固定 Secret 名称可以让 Deployment 始终引用当前组件的密钥，组件 UID 与所有者关系则防止同名重建后继承旧密钥。Agent 提供 Shell、命令、SFTP、HTTP Endpoint 和 SSH 端口转发；Dev Container 通过本地 Unix socket 管理 Endpoint。</p>
 <p>SSH Shell 请求启动远程用户在容器账户数据库中配置的登录 Shell。PTY 由客户端单独申请：普通终端带 PTY，<code>ssh -T</code> 和 VS Code Remote-SSH 的初始化阶段则可以不带 PTY，并把脚本从标准输入发送给登录 Shell。SSH 命令请求继续使用同一个登录 Shell 的 <code>-c</code> 语义执行明确命令。保留两种请求的区别，可以让非交互初始化、交互终端和直接命令都使用相同用户环境，同时避免把空命令解释为另一种操作。</p>
 <p>SSH 命令退出后，Gateway 在限定时间内转发剩余输出，再发送退出状态。断连时关闭 RPC 与本地管道，解除阻塞的读写。TCP 的两个方向可以独立结束：客户端发送 EOF 后仍能读取目标返回的数据，目标发送 EOF 后客户端也能继续写入。单条通道结束不影响同一 SSH 连接上的其他通道。</p>
 <p>Agent 每次建立 TCP 连接或监听时，都通过 Docker 查询当前容器的 PID，进入对应的网络命名空间创建套接字。SSH 本地转发和远程监听使用主容器，HTTP Endpoint 使用端点所属容器。套接字建立后仍属于原来的网络命名空间，Agent 可以立即退出该命名空间。连接回环服务时，在同一锁定的系统线程上依次尝试 <code>127.0.0.1</code> 和 <code>::1</code>，避免并行拨号在 Agent 自身的网络中建立连接。</p>
 <p>网络命名空间决定套接字访问哪套网络，进程凭据和 cgroup 仍属于 Agent，因此转发流量和资源计入 Runtime Pod。Shell、命令和 SFTP 依赖容器文件系统和账户权限，通过 Docker exec 使用容器的远程用户、工作目录和环境变量。</p>
 <p>OpenSSH 的 <code>-R</code> 默认请求 <code>localhost</code>，也可以显式绑定 IPv4、IPv6 或通配地址。空绑定地址与 <code>*</code> 表示所有可用接口，端口零由内核分配。Gateway 分开处理监听控制消息和数据连接，避免申请访问票据或等待 Agent 确认时阻塞取消监听。取消开始后，Gateway 关闭新到达的连接，只等待已发起的 SSH 通道打开操作结束。</p>
-<p>HTTP 继续由 Go <code>httputil.ReverseProxy</code> 转发，每个有效 Endpoint 复用长期存在的 <code>http.Transport</code>，由标准库管理 HTTP keep-alive 和符合条件的重试。Gateway 到同一 Agent 的 HTTP、WebSocket 与 SSH 数据流共享 mTLS HTTP/2 客户端，每个目标连接占用独立 Access 流。上游 TCP 的 EOF 通过内部协议及时传回，让 HTTP Transport 淘汰失效连接；下一次请求可以创建新的目标连接，而其他正在传输的流保持不变。</p>
-<p>建立预算覆盖票据、RPC 和对应能力的建立操作，包括网络命名空间查询与 TCP Dial，或 Shell/SFTP 的 exec，最多等待 15 秒。连接成功后移除建立计时器，HTTP 响应头和响应体按应用的处理时长等待，由请求取消、连接关闭或运行身份失效结束相应访问；这样长轮询、SSE、WebSocket 和 SSH 都能保留自身的通信周期。Runtime 停止或执行目标替换时，同时取消尚未完成的拨号和现有 TCP 数据流。Provider 尚未监听时，本次实际连接失败并由 Gateway 返回临时错误，之后的访问独立尝试连接。这使 Provider 的启动速度与 Codespace 的运行状态保持明确分工。</p>
+<p>Gateway 按端点复用 HTTP 连接，减少重复握手。Gateway 到同一 Agent 的 HTTP、WebSocket 与 SSH 数据流共享 mTLS HTTP/2 客户端，每个目标连接占用独立 Access 流。上游关闭连接后，Gateway 及时移除失效连接；下一次请求可以创建新的目标连接，而其他正在传输的流保持不变。</p>
+<p>连接建立时限涵盖签票、RPC、目标网络连接或启动相应进程。连接成功后移除建立计时器，HTTP 响应头和响应体按应用的处理时长等待，由请求取消、连接关闭或运行身份失效结束相应访问；这样长轮询、SSE、WebSocket 和 SSH 都能保留自身的通信周期。Runtime 停止或执行目标替换时，同时取消尚未完成的拨号和现有 TCP 数据流。Provider 尚未监听时，本次实际连接失败并由 Gateway 返回临时错误，之后的访问独立尝试连接。这使 Provider 的启动速度与 Codespace 的运行状态保持明确分工。</p>
 <p>每个 Gateway 组件都有同名 ClusterIP Service：<code>80/http</code> 转发到 Gateway 的 HTTP 进程，<code>22/ssh</code> 转发到 SSH 进程。这个 Service 是应用访问与 Kubernetes 网络的稳定边界，多个 Gitea 站点可以共享一个 Gateway，而站点身份、授权和连接限制仍在 Gateway 内分别处理。</p>
 <p>HTTP 可以由集群运维自行转发同名 Service，也可以由 Manager 为通配端点域名创建 Ingress。HTTPS 使用现有 TLS Secret，或通过 cert-manager Issuer 维护 Manager 自动命名的 Secret；Gateway Pod 只接收 Service 内的 HTTP，不持有外部 HTTPS 私钥。SSH 可以由集群运维转发，也可以通过独立的 <code>&lt;component&gt;-ssh</code> LoadBalancer Service 发布端口 22。SSH 主机密钥继续由 Manager 管理，与 HTTPS 证书分别轮换。</p>
 <p>Gateway 默认只把 TCP 对端作为客户端地址。只有直接对端属于管理员配置的可信代理 CIDR 时，Gateway 才按从右到左的顺序校验 <code>X-Forwarded-For</code>，并选择第一个不可信地址作为客户端。这样 Ingress 后的连接可以保留真实来源，同时外部请求不能用伪造请求头改变日志、限流和授权上下文中的客户端地址。</p>
-<h3 id="实现验收点-72"><a class="header" href="#实现验收点-72">实现验收点</a></h3>
+<h3 id="实现验收点-73"><a class="header" href="#实现验收点-73">实现验收点</a></h3>
 <ul>
-<li>每个数据流都需要当前有效的用户授权和 Agent 票据。</li>
-<li>HTTP 与 SSH 别名只定位当前快照中的实例；两个站点的相同数字 ID 不会共享路由、授权或活动记录。</li>
-<li>授权缓存、并发查询与连接限制使用站点 UID 区分身份；成功授权在 30 秒内复用，拒绝和错误由后续请求重新核对。</li>
-<li>共享授权查询在独立的 10 秒预算内完成并释放容量；取消任一等待请求后，其他请求仍可取得查询结果。</li>
-<li>HTTP 与 SSH 已有连接在授权查询暂时失败后继续运行，明确拒绝时结束访问；运行许可和运行身份变化仍正常关闭连接。</li>
-<li>登录兑换、端口打开与会话接收由 Gateway 处理；应用请求的路径编码、重复斜杠和末尾斜杠保持原样。</li>
-<li>SSH 主机私钥只存在于对应 Secret。</li>
-<li>单个实例不可用不影响其他实例的路由，Pod 被替换或目标失效后不能获得访问票据。</li>
-<li>Gateway 快照只读取绑定到自身的站点和实例，站点数量增长不会扩大为全量 Runtime 扫描。</li>
-<li>SSH 正常退出保留输出和退出码；任一方向半关闭后反向仍可传输，关闭一条转发通道不影响其他通道。</li>
-<li>连续 HTTP 请求复用目标 TCP 连接；上游关闭空闲连接后，后续请求可以重新建立连接。</li>
-<li>建立失败在预算内释放连接资源；请求取消和 Pod 移除会解除被阻塞的本地管道与 RPC。</li>
-<li>SSH Shell 在有无 PTY 时都使用远程用户的登录 Shell；无 PTY Shell 能从标准输入执行脚本，命令请求只执行明确的非空命令。</li>
-<li>每张票据只绑定一种访问能力。</li>
-<li>本地端口转发只访问当前主 Dev Container 的回环地址；HTTP Endpoint 使用各自容器的网络命名空间，支持 IPv4-only 和 IPv6-only 服务。</li>
-<li>Agent 与目标容器的同名回环端口相互独立，拨号只命中授权目标；Runtime 停止或执行目标替换会取消拨号并结束 TCP 连接。</li>
-<li>远程转发在主 Dev Container 内监听，端口零返回实际端口；<code>forwarded-tcpip</code> 使用原请求的绑定地址和实际端口，OpenSSH 能匹配对应转发。</li>
-<li>每个反向 TCP 连接拥有独立的 Access 流和 SSH 通道。申请数据连接时可以取消监听，确认取消后只保留已建立的通道。监听控制流异常中断时关闭所属 SSH 连接。</li>
-<li>Pod、Agent 身份或地址变化后释放旧客户端和活动流；端点移除或可见性变化结束对应 HTTP 访问。展示信息与端点列表更新保留未改变目标的连接，新的票据仍绑定当前目标版本。</li>
-<li>同名 Service 始终只提供 <code>80/http</code> 与 <code>22/ssh</code>，切换发布方式不会重建 Gateway Deployment。</li>
-<li>一个副本签发的浏览器会话可以由同组件的其他副本验证，并继续校验站点、用户、实例与端点身份。</li>
-<li>Workspace 成功请求续期 Cookie，活动 WebSocket/SSE 保持会话，最后一个请求结束后计算空闲时间；跨副本请求能通过 Manager 确认仍有效的活动会话。</li>
-<li>应用端口会话遵循自己的固定有效期与空闲期限，应用端口流量不延长 Workspace 会话。</li>
-<li>CLI 与两个 Provider 查询得到一致的直接地址和打开地址；Compose 同端口服务可按 ID 分别修改，数字端口歧义返回明确错误。</li>
-<li>私有端口可从已有 Workspace 会话打开，目标端口获得独立 Cookie；跨副本交接可用，错误来源、失效授权及实例或端口不匹配的票据被拒绝。</li>
-<li>公开端口打开入口直接跳转；无 Workspace Cookie 时使用目标端口现有认证流程，路由未发布时返回明确提示。</li>
-<li>SSH 主机密钥轮换保留会话密钥；活动状态在连接数跨越零时立即上报，固定心跳同步完整状态，Manager 只接收当前路由中的实例活动，并同时更新连接数和浏览器会话。</li>
-<li>Manager 切换后，Gateway 在剩余许可内恢复完整活动报告并复用原监听器；失联期间暂停空闲判断，许可到期关闭该副本的连接。</li>
-<li>站点身份检查短暂失败仅保留已发布且未变化的目标；反复失败沿用首次截止时间，到期撤回路由，其他站点继续服务。</li>
-<li>Ingress 只使用选定的 IngressClass 和通配端点域名；HTTPS 只引用选定的 TLS Secret 或 Issuer。</li>
-<li>SSH LoadBalancer 只发布端口 22 并保留客户端来源地址；改为外部管理后控制器清理自己拥有的发布资源，同名 Service 保持可用。</li>
-<li>不可信直接对端的 <code>X-Forwarded-For</code> 不会改变客户端地址，可信代理链中的无效地址使整条请求头失效。</li>
+<li>Gateway 只接受绑定站点的路由，授权和连接限制按站点区分。私有访问校验用户身份，公开访问校验端口可见性；到 Agent 的每条数据流都要使用能力匹配的票据。</li>
+<li>相同授权的并发请求可以共享查询。取消其中一个请求不影响其他等待者，明确拒绝会结束相应访问。</li>
+<li>Manager 切换时，Gateway 可在剩余许可内保留监听器和有效连接；失联期间暂停空闲判断，许可到期后关闭该副本的连接。</li>
+<li>站点验证短暂失败时，只在原期限内保留已发布且目标未变的路由。Pod 或端点身份改变时，旧请求不能转到新目标。</li>
+<li>工作区会话可跨副本验证，WebSocket 和 SSE 活动可以保持会话。应用端口使用自己的 Cookie 与有效期。</li>
+<li>CLI 和支持端口管理的 Provider 返回一致的直接地址和打开地址。公开端口直接跳转，私有端口验证工作区会话、来源和目标后建立独立会话。</li>
+<li>应用路径保留编码及斜杠；HTTP 复用有效连接，上游关闭空闲连接后可重新建立。请求取消和 Pod 移除会释放相应连接。</li>
+<li>SSH 登录支持有无 PTY 两种方式，命令退出时保留输出和退出码。关闭单条转发通道不影响同一连接的其他通道。</li>
+<li>本地转发连接主容器的回环服务，HTTP 端点连接所属容器；IPv4 与 IPv6 单栈服务均可访问。远程转发可自动分配端口，取消监听后保留已建立的通道。</li>
+<li>切换入口发布方式保留同名 Service；Ingress、SSH LoadBalancer 和代理来源识别遵循管理员配置。轮换 SSH 主机密钥时保留浏览器会话密钥。</li>
 </ul>
 <h2 id="镜像缓存与构建缓存"><a class="header" href="#镜像缓存与构建缓存">镜像缓存与构建缓存</a></h2>
 <h3 id="选择与复用"><a class="header" href="#选择与复用">选择与复用</a></h3>
@@ -1566,8 +1509,8 @@ mdbook build
 <p>环境模板的 <code>runtime.devContainer.buildCache</code> 默认关闭，创建实例时保存该设置。开启后，同一站点 UID 和用户 ID 下的仓库可以读取彼此的构建结果，因此只适合运行可信代码。仓库可用 <code>customizations.gitea.buildCache: false</code> 关闭平台自动添加的缓存导入、导出和远程 Feature 成品复用与发布。模板决定访问权限，仓库开关决定是否自动使用；显式构建参数和镜像缓存仍各自生效。</p>
 <p>BuildKit 在个人目录中按仓库 ID、配置来源、构建阶段和目标平台区分引用。它根据实际输入判断哪些层能复用，导出时用 <code>mode=max</code> 保存中间层。Dockerfile 的 <code>FROM</code>、<code>COPY --from</code> 和 <code>syntax</code> 由 BuildKit 按原引用解析。镜像缓存只处理 Runtime 直接拉取的镜像和 OCI Feature。</p>
 <p>Feature 成品按基础镜像 ID、目标平台、安装顺序、Feature 摘要及选项、实际用户和写入镜像的环境变量匹配。本地 Feature 的摘要覆盖相对路径、类型、权限、内容和符号链接目标。相同输入优先复用本地完整镜像，再尝试远端，最后在本地构建。按摘要指定的基础镜像也可复用目标平台的完整本地内容；标签可能被重新发布，需要查询远端。命中后仍按本次配置执行用户调整和实例初始化。</p>
-<p>直接拉取镜像、下载 OCI Feature 和传输 Feature 成品时，连续两分钟没有进展才按超时处理。镜像缓存失败则按原仓库的网络、认证和证书要求重试；构建缓存发布失败仍可使用本地结果。BuildKit 自行管理构建层的传输。</p>
-<h4 id="实现验收点-73"><a class="header" href="#实现验收点-73">实现验收点</a></h4>
+<p>直接拉取镜像、下载 OCI Feature 和传输 Feature 成品时，按传输无进展超时处理。镜像缓存失败则按原仓库的网络、认证和证书要求重试；构建缓存发布失败仍可使用本地结果。BuildKit 自行管理构建层的传输。</p>
+<h4 id="实现验收点-74"><a class="header" href="#实现验收点-74">实现验收点</a></h4>
 <ul>
 <li>两份候选列表均可为空。停用或维护一类组件时，另一类仍可独立选择、授权和使用。</li>
 <li>同一用户可跨仓库复用相同的 Feature 成品，各仓库的 BuildKit 引用互相独立。换站点或换用户后使用独立目录。</li>
@@ -1580,7 +1523,7 @@ mdbook build
 <p>镜像缓存至少配置一个上游，每个上游至少有一条仓库允许规则。<code>/mirror/&lt;upstream-id&gt;/&lt;repository&gt;</code> 中的标识是上游主机名及可选端口的 SHA-256 摘要，使带端口的地址也能组成合法的 OCI 路径。镜像缓存只允许拉取，向上游请求时移除 Runtime 的认证头。构建缓存允许在获授权的个人目录内拉取、推送和跨仓库引用已有镜像层，同时校验引用源与目标的权限。</p>
 <p>Agent 在启动 Docker 前将完整信任包写入所选主机对应的 <code>certs.d</code>。构建时通过 <code>DOCKER_CONFIG</code> 让 Docker CLI、Compose 和单独启动的 Buildx 进程读取同一份短期凭据。配置位于内存卷，构建结束后立即删除，实例恢复时使用工作区自身的持久数据。</p>
 <p>管理命名空间和站点可能使用不同网络出口。两个组件分别配置访问 S3 的代理，镜像缓存还通过自己的代理访问 OCI 上游。组件直连 Manager 和集群内服务，自定义 CA 在系统信任根上追加。</p>
-<h4 id="实现验收点-74"><a class="header" href="#实现验收点-74">实现验收点</a></h4>
+<h4 id="实现验收点-75"><a class="header" href="#实现验收点-75">实现验收点</a></h4>
 <ul>
 <li>两个组件使用各自的控制身份、服务证书和短期凭据；Docker 与 BuildKit 能验证所选服务的证书和主机名。</li>
 <li>镜像缓存按真实主机、端口和仓库名检查允许规则。同一主机不同端口的内容相互独立，回源请求不携带平台缓存令牌。</li>
@@ -1589,9 +1532,9 @@ mdbook build
 <h3 id="存储与清理"><a class="header" href="#存储与清理">存储与清理</a></h3>
 <p>每个组件使用独立的存储、写入租约、维护租约和容量统计。启用时使用单副本 Deployment 和 <code>Recreate</code> 更新策略。控制连接断开时旧进程仍可能在服务，因此同一组件的新写入者须等旧租约失效后才能接管。停用时停止发放新凭据并缩容到零，保留 Secret 和存储以便再次启用。删除前需解除站点引用、停用并等待写入租约失效。</p>
 <p>镜像缓存汇总自身各上游的用量，构建缓存统计自己的构建结果。<code>maxSize</code> 是已提交内容的软上限；文件系统的 <code>minFreeSpace</code> 还考虑临时上传所占的空间。低于预留空间时，构建缓存保留读取能力，镜像缓存只读取本地已有的摘要内容；标签和未命中的请求由 Runtime 回源，避免使用过时标签。</p>
-<p>后台扫描与续租分开运行，心跳只上报最近一次完整统计。需要回收且达到最短清理间隔时，组件申请<a href="codespace/rpc-spec.html#%E7%BB%84%E4%BB%B6%E4%B8%8E-agent">维护许可</a>，等待已有凭据到期和活动请求结束后再次检查存储。这样一次跨多个 HTTP 请求的推送也有机会完成。</p>
-<p><code>maxAge</code> 从仓库最后一次写入或更新开始计算。先清理过期仓库，若仍超出上限或剩余空间不足，再按更新时间从旧到新分批清理至少一小时前更新的仓库，并重新测量空间。构建缓存清理旧的无标签清单，保留索引引用的子清单；镜像缓存保留按摘要拉取的合法清单。两类组件各自回收无引用的镜像层和超过一天的未完成上传。</p>
-<h4 id="实现验收点-75"><a class="header" href="#实现验收点-75">实现验收点</a></h4>
+<p>后台扫描与续租分开运行，心跳只上报最近一次完整统计。需要回收且达到最短清理间隔时，组件申请<a href="codespace/rpc-spec.html#componentservice">维护许可</a>，等待已有凭据到期和活动请求结束后再次检查存储。这样一次跨多个 HTTP 请求的推送也有机会完成。</p>
+<p><code>maxAge</code> 从仓库最后一次写入或更新开始计算。先清理过期仓库，若仍超出上限或剩余空间不足，再按更新时间从旧到新分批清理可回收的仓库，并重新测量空间。构建缓存清理旧的无标签清单，保留索引引用的子清单；镜像缓存保留按摘要拉取的合法清单。两类组件各自回收无引用的镜像层和达到上传清理期限的未完成上传。</p>
+<h4 id="实现验收点-76"><a class="header" href="#实现验收点-76">实现验收点</a></h4>
 <ul>
 <li>每个组件在同一时刻只有一个有效写入者。停用后副本归零，重新启用并取得租约后可继续使用原有数据。</li>
 <li>同一镜像缓存的用量包含其全部上游，构建缓存独立计量。扫描失败保留最近一次完整统计，慢速扫描期间可以正常续租。</li>
@@ -1600,10 +1543,10 @@ mdbook build
 <h2 id="高可用与恢复"><a class="header" href="#高可用与恢复">高可用与恢复</a></h2>
 <p>Manager 多副本通过 Kubernetes Lease 选举。只有 Leader 连接 Gitea、领取操作、协调 Runtime 和签发访问票据；备用副本保持可接替状态。新 Leader 先核对 Gitea 当前操作与 CR、PVC、Pod 和 Agent，再领取新任务。</p>
 <p>Manager、Gateway、Image Mirror 和 Build Cache 在 Pod 的 <code>8081</code> 端口提供独立 HTTP 健康检查。Kubelet 用 <code>/healthz</code> 判断进程存活，用 <code>/readyz</code> 判断能否承接流量，避免把控制面短暂失联当成进程故障。Gateway 需持有有效运行许可并启动 HTTP 与 SSH 监听；每个缓存组件需持有自己的有效写入许可、完成自身存储初始化并启动 HTTPS Registry。停用组件的期望副本数为零，不会因未申请租约而持续报告故障。业务 Service 与 Ingress 只发布业务端口。</p>
-<p>恢复不依赖节点本地文件。正常停止时，Runtime Pod 的 writer finalizer 会一直保留到 kubelet 报告容器已经终止；Manager 先把对应 Pod UID 记录为已停止，再释放 finalizer。这样控制器主动发起的停止具有明确的先后顺序。Pod 对象已经不存在时，Manager 立即撤销旧执行权和路由，把未完成的 create 或 resume 记为失败，并将环境自动收敛到 stopped。缺失 Pod 被视为集群管理员或节点控制面已经完成的删除事实，这一选择避免环境永久等待人工确认；集群存储仍需为 Runtime 卷提供与声明访问模式一致的挂载隔离。</p>
+<p>正常停止时，尚未调度的 Pod 可以直接确认停止，已经调度的 Pod 则等待 Kubernetes 报告终止状态。Manager 先记录已停止的 Pod UID，再移除保护写入进程的 finalizer，避免在旧进程仍写入时释放工作区卷。Pod 对象已经不存在时，Manager 立即撤销旧执行权和路由，对未完成的启动报告失败，对原本正常运行的工作区报告已停止。缺失 Pod 被视为集群管理员或节点控制面已经完成的删除事实，这一选择避免环境永久等待人工确认；集群存储仍需为 Runtime 卷提供与声明访问模式一致的挂载隔离。</p>
 <p>Manager 管理页面提供单个 Runtime 的维护停止操作。请求绑定当前 Runtime UID 和 Pod UID：稳定运行的环境记录本地停止意图，正在 create 或 resume 的环境先记录该操作失败，再复用相同的 Pod 停止流程。停止完成后，现有资源清单会把 stopped 状态同步给 Gitea，因此维护操作不需要增加第二套公共生命周期协议。</p>
 <p>Gitea 删除 Manager 身份与运行平台清理分别由各自管理员操作。Manager 管理面在站点停用后允许显式删除运行环境数据，请求携带当前 CR UID、资源版本和 Pod UID。控制器复用普通 delete 的终止顺序和资源删除流程，避免失效凭据触发不可撤销的数据删除。</p>
-<h3 id="实现验收点-76"><a class="header" href="#实现验收点-76">实现验收点</a></h3>
+<h3 id="实现验收点-77"><a class="header" href="#实现验收点-77">实现验收点</a></h3>
 <ul>
 <li>同一时刻只有 Leader 推进生命周期操作。</li>
 <li>新 Leader 完成资源核对前不领取新 create。</li>
@@ -1611,611 +1554,324 @@ mdbook build
 <li>Gateway 在控制流短暂中断且许可有效时仍就绪；每个缓存组件在自身租约有效且 Registry 已启动时就绪，停用状态缩容为零并显示为已停用。</li>
 <li>部分清单、未知归属或失联节点不会触发误删或双写。</li>
 <li>正常停止先持久化已停止的 Pod UID，再释放 writer finalizer；finalizer 意外缺失时会在发起删除前补回。</li>
-<li>Pod 对象缺失时自动撤销旧访问并收敛到 stopped，未完成的 create 或 resume 会得到明确失败结果。</li>
+<li>Pod 对象缺失时撤销旧访问；稳定运行的实例转为已停止，创建或恢复中的实例按对应操作的失败路径处理。</li>
 <li>管理页面的维护停止只对当前 CR 和 Pod 身份生效，重复请求保持幂等，并通过现有资源清单同步到 Gitea。</li>
 <li>站点停用后的数据删除仍先确认旧写入者停止，再回收 PVC；同名替换或过期页面不能删除新资源。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="生命周期"><a class="header" href="#生命周期">生命周期</a></h1>
-<p>Gitea 保存用户可见的主状态和当前操作，Manager 负责让 Kubernetes 资源收敛，Agent 负责 Runtime 内的执行。操作版本贯穿三者，使网络重试、进程重启和 Leader 切换不会产生第二条执行链。</p>
+<p>Gitea 保存用户看到的状态和要执行的操作，Manager 对照这些操作管理平台资源，Agent 执行容器内任务。三者用操作版本识别同一次请求，使重试和迟到的结果不会覆盖用户已经提交的新选择。</p>
 <h2 id="状态与操作"><a class="header" href="#状态与操作">状态与操作</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>主状态</th><th>含义</th><th>有操作时的类型</th></tr></thead><tbody>
-<tr><td><code>creating</code></td><td>已确认创建，环境尚未可用</td><td>create</td></tr>
-<tr><td><code>running</code></td><td>Runtime 已就绪</td><td>stop</td></tr>
-<tr><td><code>stopped</code></td><td>持久数据保留，Runtime 已停止</td><td>resume</td></tr>
-<tr><td><code>deleting</code></td><td>正在确认平台资源清理</td><td>delete</td></tr>
-<tr><td><code>failed</code></td><td>create 已确定无法完成</td><td>无；允许 delete</td></tr>
+<div class="table-wrapper"><table><thead><tr><th>业务状态</th><th>当前操作及含义</th></tr></thead><tbody>
+<tr><td><code>creating</code></td><td><code>create</code> 排队或执行中。</td></tr>
+<tr><td><code>running</code></td><td>已成功启动；停止排队或执行时仍保持此状态，并记录 <code>stop</code>。</td></tr>
+<tr><td><code>stopped</code></td><td>工作区已保留；恢复排队或执行时仍保持此状态，并记录 <code>resume</code>。</td></tr>
+<tr><td><code>deleting</code></td><td>已提交 <code>delete</code>，等待清理完成。</td></tr>
+<tr><td><code>failed</code></td><td>创建失败或平台清单确认实例缺失，保留诊断记录。</td></tr>
 </tbody></table>
 </div>
-<p>操作创建时间大于零表示存在操作；开始时间为零表示 queued，否则表示 running。操作完成后写入新的主状态并清空触发来源和操作时间。操作类型与阶段由主状态和时间唯一推导，不在数据库中保存第二份相同事实。</p>
-<p>每个新意图增加操作版本。领取、续期、日志和最终提交需要匹配 Codespace、Manager、操作类型与当前操作版本。create 或 resume 成功后，Gitea 另行记录建立当前 Runtime 的运行实例版本；running 状态的 Metadata 和 Endpoint 必须匹配该版本。这样 stop 入队后即使当前操作版本已经增加，也不会把旧 Runtime 的 Metadata 错判为新操作结果。数据库写入同时比较读取时的主状态、两个版本和操作阶段，只有仍为当前状态时才生效。delete 可以用更高版本替代进行中的 create、resume 或 stop，因为它代表用户的最终清理意图；其他冲突操作返回当前状态。</p>
-<p>用户活动代数独立保护活动递增和自动停止取消，Manager 的操作完成则只比较生命周期快照。这样打开 Endpoint 与 stop 完成并发发生时，活动请求保持环境的既定主状态，stop 也保留已经记录的活动代数。</p>
-<h3 id="实现验收点-77"><a class="header" href="#实现验收点-77">实现验收点</a></h3>
-<ul>
-<li>一个 Codespace 同时最多有一个有效操作。</li>
-<li>同一持久行能够唯一推导操作类型和 queued/running 阶段。</li>
-<li>日志、Runtime 信息和最终结果只接受当前操作版本。</li>
-<li>running 状态的 Runtime 信息只接受持久化的运行实例版本，stop 完成后清零。</li>
-<li>并发状态写入只有一个能够匹配读取时的生命周期快照。</li>
-<li>用户活动递增和 Manager 操作完成分别按各自的条件更新生效。</li>
-<li>重复提交相同意图保持幂等，不增加操作版本。</li>
-</ul>
-<h2 id="创建"><a class="header" href="#创建">创建</a></h2>
-<pre class="mermaid">sequenceDiagram
-    participant U as 用户
-    participant G as Gitea
-    participant M as Manager Leader
-    participant K as Kubernetes
-    participant A as Agent
-    U-&gt;&gt;G: 确认提交、环境、权限和 Secret
-    G-&gt;&gt;G: 事务创建 Codespace 与 create 操作
-    M-&gt;&gt;G: 领取 create
-    M-&gt;&gt;K: 持久化 CR、站点与 Codespace ID、操作输入
-    M-&gt;&gt;M: 授予当前操作执行许可
-    M-&gt;&gt;K: 创建 PVC 和 Runtime Pod
-    A-&gt;&gt;M: 建立控制流并执行初始化
-    M-&gt;&gt;G: 上报日志、Runtime 信息和结果
-    G--&gt;&gt;U: running
-</pre>
-<p>Gitea 先锁定目标提交，再在同一数据库事务中校验用户、仓库、环境标签、Dev Container 配置和授权，并创建 Codespace 与 queued 操作。Manager 领取后按 Site UID 与数字 Codespace ID 持久化 CR 和操作输入，再授予本地执行许可。Agent 完成工作区、Dev Container 和 SSH、SFTP 等基础访问能力后发布 ready，Manager 上报完整访问地址并提交 create 结果。Web IDE 是附加服务，它的启动或重启不参与 Codespace 主状态判断；Endpoint 的发布条件见<a href="codespace/runtime-platform.html#web-ide-%E4%BA%A4%E4%BB%98%E4%B8%8E%E5%90%AF%E5%8A%A8">Web IDE 交付与启动</a>。Gitea 完成 create 时校验当前运行 Token，并把当前操作版本保存为运行实例版本；Metadata 是可以重建的缓存，因此缓存写入延迟或丢失不会让已经完成的 Runtime 永久卡在 creating。</p>
-<p>Manager 在持久接受操作后立即把操作已接收的日志入队，并随着 PVC、Pod 的状态变化记录简短进度；调度失败或容器等待时使用 Kubernetes 的原因代码说明等待位置。这样页面从基础设施创建阶段就有可读日志，而不必等到 Agent 开始编译环境。Agent 收到操作后先记录证书和容器引擎准备，再记录工作区准备等执行阶段和命令输出。两种来源统一由 Manager 异步上传，日志接收和网络发送都与资源创建分离。</p>
-<p>日志使用有界内存，少量缺失属于诊断信息的可接受代价；实际执行结果仍由持久化的生命周期事实确定。Agent 执行结束后独立保留最多 5 秒尾部上传时间；Manager 对停止、删除和失败操作保留最多 5 秒尾部发送时间，结果提交与资源清理继续推进。创建或恢复成功后保留事件发送能力，使实例内脚本与 Provider 能报告后续诊断。具体批次、限流、丢失与重试语义见<a href="codespace/rpc-spec.html#%E6%93%8D%E4%BD%9C%E6%97%A5%E5%BF%97">操作日志协议</a>。</p>
-<p>环境模板的调试开关保存到新建 Codespace 的运行快照，后续恢复沿用该快照。开启时，Manager 在状态变化及资源删除前先采集 Pod、PVC、节点状态和相关事件，再读取普通容器与 init 容器的当前及上一次运行日志；同阶段状态未变化时通过进程内记录跳过重复采集，Manager 重启后可以重新采集，整次采集共用两秒预算。先记录资源状态是为了在节点日志接口缓慢或不可用时，仍能留下调度和终止原因。每个日志请求最多读取最后 200 行、64 KiB，事件保留最近 20 条。</p>
-<p>Agent 在内部容器回滚前采集退出状态及标准输出、错误输出尾部，使 systemd 等容器内初始化错误进入同一操作日志。每个容器请求最后 200 行，整次日志正文最多 64 KiB，与状态查询共用两秒预算。Manager 的 Pod 日志反映外层运行情况，Agent 的 Docker 日志反映内部容器运行情况，两者共用凭据脱敏规则；字节截断或读取中断时仅输出已确认完整的边界行，避免泄露无法匹配脱敏规则的凭据片段。采集失败只记录说明，资源清理继续执行。</p>
-<p>输入和权限错误在持久化前返回。Manager 领取后若发现环境授权、运行设置或持久化操作身份存在确定性错误，会使用 Codespace ID 和当前操作版本提交失败；尚未创建 CR 的 create 也能直接进入 failed。已经产生的局部 CR 使用同一操作版本进入清理：create 删除局部资源，resume 停止已启动资源并保留工作区。Gitea 保留 Manager 归属，直到完整清单确认实例消失后解除。采用同一最终提交接口的原因是 Gitea 仍是业务状态的唯一权威，而清理需要能够独立重试。</p>
-<p>块卷首次初始化由 Manager 先持久化格式化开始状态，再授权当前 Pod；Agent 完成 ext4 检查和挂载后确认就绪。初始化结果未知时保留数据，避免重复 create 或 Pod 重建把旧数据当成空卷。</p>
+<p>状态和当前操作一起决定允许的动作。比如 <code>stopped</code> 且已有 <code>resume</code> 时，用户可以在领取前取消恢复，而不能再排入第二次恢复。停止请求也不会立即把状态改为 <code>stopped</code>，因为平台仍需确认旧 Pod 已经终止。实例标识与版本的区别见<a href="codespace/data-model.html#%E6%A0%87%E8%AF%86%E5%B9%B6%E5%8F%91%E4%B8%8E%E6%B8%85%E7%90%86">数据模型</a>。</p>
 <h3 id="实现验收点-78"><a class="header" href="#实现验收点-78">实现验收点</a></h3>
 <ul>
-<li>创建确认、授权和任务入队位于同一数据库事务。</li>
-<li>同一站点的一个 Codespace ID 只对应一组 CR/PVC，执行前已持久化当前操作输入。</li>
-<li>外部访问别名由 CR UID 生成；发布地址前核对当前运行目标。</li>
-<li>页面在 create 完成前可以按偏移读取日志，成功后状态为 running。</li>
-<li>页面在 Agent 启动前可看到 Manager 的操作接收、PVC 和 Pod 进度；Agent 启动后可看到容器引擎、工作区准备及命令输出。</li>
-<li>调试开启时，回滚前的内部容器日志包含可用的原始错误；TTY 与非 TTY 输出均可读取，采集超时或失败不阻断清理。</li>
-<li>模板调试设置只影响之后创建的 Codespace；Manager 优先记录资源状态与事件，日志读取中断时保留完整行和失败原因。</li>
-<li>Gitea 日志上传短暂失败时，Manager 发送层重试同一批次，Agent 继续执行；队列满或日志排空期限到达也能完成生命周期结果提交。</li>
-<li>create 完成不依赖展示缓存是否命中，running 后只展示与运行实例版本匹配的 Runtime 信息。</li>
-<li>格式化授权先于设备写入持久化，同一卷不会因初始化响应丢失获得第二次格式化许可。</li>
-<li>create 被确定拒绝时进入 failed，局部 CR 最终被删除；完整清单确认清理后 Gitea 解除 Manager 归属。</li>
+<li>同一实例最多有一个当前操作；重复提交进行中的删除返回当前删除状态。</li>
+<li>取消尚未领取的恢复后，实例回到没有待办操作的 <code>stopped</code>。</li>
+<li>迟到的操作结果不会改变已经推进的状态或重新发布旧入口。</li>
 </ul>
-<h2 id="运行与访问"><a class="header" href="#运行与访问">运行与访问</a></h2>
-<p>running 状态下，Agent 向 Manager 发布当前 Pod 身份、访问目标和 Endpoint；Gateway 在每次连接前复核 Gitea 权限并取得短期票据。用户活动更新最后活动时间，用于自动停止；组件心跳和后台状态检查不计为用户活动。</p>
-<p>SSH 反向转发由发起请求的 SSH 会话管理。取消监听时，已建立的连接可以继续传输；断开会话时，Gateway 释放该会话的全部转发。这样同一工作区内的其他会话可以独立使用端口。</p>
-<p>Runtime 信息是可重建的展示数据。暂时失联会让访问入口显示不可用，但不会把 running 推测为 stopped 或 failed。当前操作可能已经是 stop，而 Runtime 信息仍通过运行实例版本指向 stop 前的 create 或 resume；只有 stop 完成后才清除该身份。</p>
+<h2 id="创建与恢复"><a class="header" href="#创建与恢复">创建与恢复</a></h2>
+<p>Gitea 核对用户确认的创建方案，在一个事务中保存实例、授权关系和初始操作。Manager 领取后保存运行配置，创建工作区卷和 Runtime Pod。Agent 准备仓库、启动开发容器并发布访问目标。Manager 先报告就绪信息，再提交成功结果；Gitea 以最终结果更新业务状态，日志上传和展示缓存不作为成功凭证。</p>
+<p>恢复在原卷上启动新的 Pod，使用已有工作区和保存的容器状态。首次创建与恢复都要准备本次凭据，在主容器可用且 Git 配置完成后执行模板 <code>start</code>。仓库命令与镜像定制的执行时机见 <a href="codespace/runtime-platform.html#dev-container-%E9%85%8D%E7%BD%AE%E4%B8%8E%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F">Dev Container 配置与生命周期</a>。</p>
+<p>运行平台区分基础访问目标和可选的 Web IDE。程序镜像挂载成功后，即使 Provider 在容器内启动失败，平台也会记录原因，并在其他访问条件满足后将环境标为就绪。创建确定失败时清理本次创建的资源；恢复失败时则停止本次启动的资源并保留原工作区，以便修正问题后再次恢复。</p>
 <h3 id="实现验收点-79"><a class="header" href="#实现验收点-79">实现验收点</a></h3>
 <ul>
-<li>私有 Endpoint、Web IDE、SSH 和 SFTP 均需要当前用户授权。</li>
-<li>公共 Endpoint 仍需匹配当前 Runtime 和 Endpoint 声明。</li>
-<li>后台心跳不会延后自动停止。</li>
-<li>Runtime 信息过期不改变主状态。</li>
-<li>生命周期操作版本变化不会让旧 Runtime 获得新实例身份。</li>
-<li>Web IDE 初始化或启动提交失败时，访问目标保留 SSH 和 SFTP，Codespace 保持 running；Endpoint 发布后编辑器暂时退出时，原入口保持不变并在提供方重启成功后恢复连接。</li>
-<li>取消反向监听后，已建立的连接仍可收发数据；断开 SSH 会话只释放该会话的转发。</li>
+<li>多个 Manager 并发领取只产生一个绑定，重复获取同一操作不会新建第二组资源。</li>
+<li>创建和恢复都先保存就绪目标，再报告启动成功；Web IDE 缺失时，仍能使用可用的 SSH 入口。</li>
+<li>创建失败进入 <code>failed</code>；恢复失败回到 <code>stopped</code>，原卷中的修改保留。</li>
 </ul>
-<h2 id="停止恢复与自动停止"><a class="header" href="#停止恢复与自动停止">停止、恢复与自动停止</a></h2>
-<p>stop 定向到已分配的 Manager。Manager 撤销路由和运行期凭据、停止 Runtime Pod 并保留 CR/PVC，确认完成后 Gitea 进入 stopped。resume 复用 CR、PVC 和已确定的环境配置，保持外部访问别名，创建具有新 Pod UID、Agent 身份和访问目标版本的 Pod。</p>
-<p>停止时，Agent 在模板 <code>stop</code> 命令结束后撤销访问目标，关闭工作区内的监听和连接，再停止容器。恢复会启动新的 Runtime，用户通过新的 SSH 会话建立转发，使每次访问都使用当前授权。</p>
-<p>集群维护时，Manager 管理员可以直接停止单个 Runtime。该操作使用当前 Runtime UID 和 Pod UID 核对目标，随后复用同一停止流程并保留 PVC；Gitea 通过已有资源清单观察到 stopped，不会产生一条与用户 stop 并行的生命周期操作。采用本地维护入口的原因是它服务于集群维护，而用户可见状态仍由 Gitea 的单一状态机维护。</p>
-<p>首次创建由 init 后进入 start。恢复时，Agent 先在宿主工作区重新执行 <code>initializeCommand</code>，成功后再启动原有容器并执行 <code>postStartCommand</code>；<code>onCreateCommand</code>、<code>updateContentCommand</code> 和 <code>postCreateCommand</code> 只在首次创建执行。宿主初始化先于容器启动，是因为它可能准备 Compose 文件、凭据或本地挂载，失败时保持环境停止可以避免启动一套缺少前置条件的容器。环境标签使用创建后不可修改的模板名称，仅用于首次调度；已有 Codespace 使用创建时保存的运行配置，后续更新或删除模板不改变其已保存配置。自动停止通过普通 stop 操作实现，因此具有相同版本、清理和恢复行为。</p>
-<p>环境模板生命周期脚本在每次受控启动和停止中使用同一份快照。首次创建和恢复都在主容器启动前准备完整 CA 信任、本次授权环境文件及 systemd 公共服务配置，使镜像入口具备所需信任、systemd 服务首次启动时能读取本次授权；<code>EnvironmentFile</code> 用于服务进程，不修改 PID 1 自身的环境，具体规则见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>和<a href="codespace/runtime-platform.html#%E6%8E%88%E6%9D%83%E7%8E%AF%E5%A2%83%E4%B8%8E%E5%B9%B3%E5%8F%B0%E5%91%BD%E4%BB%A4">授权环境与平台命令</a>。容器启动后共用主容器准备流程，完成远程用户的凭据权限、设备环境、平台命令和 Git 配置，再执行模板 <code>start</code>，使脚本能够使用本次授权、Git 访问和已分配设备；脚本成功后继续标准 Dev Container 生命周期并发布访问入口。</p>
-<p>首次创建失败时，容器引擎统一清理本次创建的容器和 Compose 资源；恢复失败则停止本次已启动的容器并保留工作区，供后续恢复使用。清理沿用操作的取消信号并设置有限期限，返回时保留执行错误与清理错误。操作取消会中断容器清理请求，随后由 Agent 停止专属 Docker，确保有限的进程关停时间用于结束实际写入者。Docker、Agent 与 Pod 的关停期限和释放顺序见<a href="codespace/runtime-platform.html#%E8%BF%9B%E7%A8%8B%E4%B8%8E%E9%9A%94%E7%A6%BB">进程与隔离</a>。</p>
-<p>普通 stop 在停止容器前执行 <code>stop</code>，随后与 delete 共用访问连接关闭和容器停止流程。停止容器最多等待一分钟，并响应操作取消。脚本和 Agent 执行错误保留在日志中，控制器继续停止并删除 Pod。Stop/Delete 的最终结果由实际资源状态决定：确认 Pod 停止并删除后完成 Stop，确认 PVC 也已删除后完成 Delete，使 Gitea 的操作结果与资源状态一致。容器已经停止或不存在时直接采用已观察到的停止事实，因为此时没有可以执行容器内脚本的进程。</p>
-<p>宿主 <code>initializeCommand</code> 使用独立进程组，取消时结束命令及其同组子进程，并限制输出管道的收尾时间。容器内同步命令在输出结束后继续核对 Docker exec 的实际退出状态，因为关闭标准输出不代表进程已经完成。只有进程退出且退出码成功，生命周期阶段才记录完成。</p>
-<p>Manager 通过活动代数判断自动停止设置的新旧，设置同步与自动停止响应采用同一更新规则。较新的用户活动会重新开始空闲观察；重复收到相同设置保留已有空闲计时，延迟到达的旧设置也不会覆盖较新的活动，保证网络重试不改变用户的空闲期限。</p>
-<p>Manager 的 <code>InfrastructureReady</code> 条件只描述 PVC、Pod 和运行时身份等 Kubernetes 基础设施是否准备完成，Agent 是否能够接受访问则由独立的访问目标状态表示。停止过程中，Pod 仍存在且 kubelet 尚未确认进程退出时使用 <code>WriterUnconfirmed</code> 保留诊断；Pod 已终止或确认不存在后，控制器清除该过渡条件、清空 Pod 和访问目标，并写入当前代的 <code>Stopped=True</code>。这样进程重启、Pod 被外部删除或状态上报延迟都会自动收敛到同一个停止事实，管理页面不需要人工确认历史状态。</p>
+<h2 id="运行与访问"><a class="header" href="#运行与访问">运行与访问</a></h2>
+<p>Manager 上报访问地址、工作目录和启动阶段。Gitea 在启动期间校验当前操作版本，在 <code>running</code> 期间校验运行实例版本。即使启动结果尚在传输，匹配当前启动且已经就绪的入口也能用于访问。上报信息过期时，需要实时校验的访问暂不可用，业务状态仍由操作结果或完整清单决定。</p>
+<p>Gateway 通过 Manager 请求 Gitea 校验私有访问身份或公开端口的可见性，再凭短期票据直连 Agent。SSH 和通过身份验证的浏览器连接计入实例活动；工作区浏览器会话的续期还要求匹配具体会话。普通转发端口的请求不会给 Web IDE 会话续期。连接复核和中断处理见 <a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>。</p>
 <h3 id="实现验收点-80"><a class="header" href="#实现验收点-80">实现验收点</a></h3>
 <ul>
-<li>stop 后持久数据保留，Runtime Pod、路由和运行期 Token 消失。</li>
-<li>Agent 在容器停止前释放工作区的监听和连接，恢复后的 SSH 会话可以重新绑定同一端口。</li>
-<li>resume 不重新克隆仓库；它重新执行宿主 <code>initializeCommand</code> 和容器 <code>postStartCommand</code>，不重放一次性创建命令。</li>
-<li><code>initializeCommand</code> 失败时容器保持停止，恢复操作返回明确错误。</li>
-<li>主容器 CA 准备失败时该容器保持停止；PID 1、系统服务和模板 <code>start</code> 启动时已具备完整信任。</li>
-<li>启动准备或模板 <code>start</code> 失败时不会发布访问目标，首次创建清理不完整资源，恢复停止本次已启动的容器并保留工作区。</li>
-<li>正常创建失败时，单容器、<code>runArgs</code> 和 Compose 路径清理本次资源；操作取消及时结束容器清理，由 Agent 停止专属 Docker，已有持久卷保留。</li>
-<li>取消 <code>initializeCommand</code> 会结束同组子进程；同步容器命令输出提前结束时仍等待实际退出，并保留非零退出码。</li>
-<li>生命周期 <code>stop</code> 失败时日志保留错误，Runtime Pod 仍完成停止和删除；确认资源清理完成后，上报停止操作成功。</li>
-<li>resume 发布新的 Pod 身份、访问目标版本和短期凭据。</li>
-<li>手动停止与自动停止使用同一状态转换，并发扫描不会创建重复操作。</li>
-<li>Manager 维护停止保留工作区并通过资源清单收敛 Gitea 状态；重复请求不会创建新的停止流程。</li>
-<li>设置更新和自动停止响应均保留较新的活动代数；重复设置保留空闲计时，新的活动重新开始观察。</li>
-<li><code>InfrastructureReady</code>、Agent 访问目标和 <code>Stopped</code> 分别表示基础设施、访问就绪和最终停止，不会用一个条件推测另一个阶段。</li>
-<li>Pod 已不存在时控制器自动清除停止过程条件并进入 stopped，无需管理员确认。</li>
+<li>仅与当前启动或运行实例匹配的就绪信息可用于授权，旧 Pod 的票据不能用于新目标。</li>
+<li>断开一次浏览器或 SSH 访问只释放对应连接，其他会话可继续工作。</li>
+<li>匿名访问公开端口和后台心跳均不会代替工作区用户活动。</li>
 </ul>
-<h2 id="删除"><a class="header" href="#删除">删除</a></h2>
-<p>delete 生效后，只有当前 delete 版本可以发布状态。Manager 依次撤销访问、停止执行并删除 Pod、PVC、CR 和路由信息；确认平台资源消失后，Gitea 清理业务关系、凭据、日志和展示数据。</p>
-<p>删除步骤以资源身份和稳定名称保持幂等。资源已经不存在表示该步骤完成；资源状态尚未确认时保持 deleting，并由后续协调继续核对。</p>
-<p>Gitea 删除 Manager 时立即撤销身份并清理其业务记录，运行平台数据由 Manager 管理员明确处理。管理员先停用站点，再针对当前 CR UID、资源版本和 Pod UID 确认删除；Manager 记录删除意图并沿用上述停止和删除流程。这也为 Gitea 记录已经不存在的环境提供了可审计的清理入口。</p>
+<h2 id="停止恢复与自动停止"><a class="header" href="#停止恢复与自动停止">停止、恢复与自动停止</a></h2>
+<p>Manager 观察空闲时间，向 Gitea 提交观察时的自动停止时长和交互版本。Gitea 核对当前设置、交互版本及运行状态，避免旧观察停止用户刚刚重新访问的环境。用户继续使用工作区、打开私有入口或通过 SSH 公钥认证等交互可以取消尚未领取的自动停止；用户在此期间手动停止时，原请求改为手动触发，之后按用户选择执行。</p>
+<p>普通停止在主容器仍运行时执行模板 <code>stop</code>，然后停止容器并删除 Runtime Pod。脚本和 Agent 的错误用于诊断，停止是否完成取决于 Pod 的实际状态。Manager 确认 Pod 已停止且访问目标已撤销后报告成功，Gitea 进入 <code>stopped</code>。工作区卷和运行配置保留给下一次恢复。</p>
 <h3 id="实现验收点-81"><a class="header" href="#实现验收点-81">实现验收点</a></h3>
 <ul>
-<li>create、resume 或 stop 期间发起 delete 最终能够收敛。</li>
-<li>重复 delete 不会重建资源，也不会因资源已经不存在而失败。</li>
-<li>deleting 只接受当前 delete 版本的操作结果。</li>
-<li>平台资源确认清理前，业务状态保持可诊断。</li>
-<li>身份撤销本身保留运行平台数据；停用站点后的显式清理最终删除对应 PVC 和 CR。</li>
+<li>自动停止关闭、空闲时长已修改或交互版本已变化时，旧观察不能发起停止。</li>
+<li>新的有效访问可以取消排队中的自动停止，已改为手动触发的停止继续执行。</li>
+<li>停止脚本报错仍会执行 Pod 清理；恢复后的入口指向新 Pod 和新运行实例版本。</li>
 </ul>
-<h2 id="超时与恢复"><a class="header" href="#超时与恢复">超时与恢复</a></h2>
-<p>尚未被 Manager 领取的 create 和 resume 不设置执行期限。create 会等待任一具有对应环境标签和剩余容量的 Manager，用户可以通过删除结束等待；resume 只等待原 Manager 恢复容量，用户可以取消并回到 stopped。Manager 领取操作后才建立租约和总执行期限，避免排队时间消耗实际执行预算。已领取的 create 执行超时进入 failed，已领取的 resume 执行超时回到 stopped。stop 和 delete 表达必须完成的收敛意图；已领取操作的执行许可到期后以更高操作版本重新排队，并保留首次创建时间用于诊断。</p>
-<p>每次授予的租约最多五分钟，并以当前操作剩余执行时间为上限。管理员通过 <code>OPERATION_MAX_DURATION</code> 设置领取后的执行总时限，首次领取和后续续租都按同一剩余预算截断，因此短于五分钟的执行限制也能直接生效。固定的续租窗口用于发现执行方失联，可配置的总时限用于限制工作量，两者分别承担恢复与业务策略职责。</p>
-<p>Gitea 对已领取操作使用至少一次交付。Manager 只有在操作输入已经持久化到当前 Codespace CR，并为当前版本建立本地执行许可后，才在下一次 Fetch 中提交 Codespace ID 和操作版本作为已观察记录；Gitea 只为与当前版本完全相同的记录续租。未报告或报告旧版本表示 Manager 尚未持久接受当前输入，Gitea 会在原租约内重新下发相同操作，并携带剩余期限而不是生成新期限。Leader 重启后本地许可为空，因此会先重新取得并核对同一 payload，再恢复续租。确定拒绝会立即撤销许可，即使失败提交遇到网络中断也不会把无法执行的版本继续续租。这样请求或响应丢失可以自动恢复，同时反复拉取不会无限延长尚未接受的工作。当前数据库租约已经到期时，Gitea 先执行既有超时转换，再处理续租或重新下发。</p>
-<p>Manager 将错误按是否可能通过重试恢复区分。Kubernetes 冲突、API 暂时不可用、模板尚未就绪和网络故障保留操作并重试；输入、身份或已持久化操作相互冲突时，create/resume 通过现有最终提交进入失败状态。完整资源清单包含本站点当前 CR，Gitea 对已经失去业务归属的资源返回清理指令，使孤立资源能够随正常协调流程删除。</p>
-<p>Manager Leader 接管时先提交完整资源清单，核对 Gitea 与本地 CR 的归属和状态，再重新取得并确认当前操作输入；控制器继续核对 PVC、Pod 和 Agent。工作区准备会核对现有仓库提交并重新配置当前凭据，因此崩溃后可以安全继续。生命周期命令按创建、恢复或连接操作选择对应阶段；Journal 使用操作版本和固定阶段名保存执行意图，同一操作更换 Pod 后仍会命中原阶段。已持久记录的结果只重复上报，命令开始后未记录完成则明确失败，因为控制流重连不能证明命令是否适合再次执行。后续新的恢复操作具有新的操作版本，会按规范重新执行 <code>initializeCommand</code> 和 <code>postStartCommand</code>。旧 Pod 是否仍可能写入 PVC 的处理见<a href="codespace/runtime-platform.html#%E9%AB%98%E5%8F%AF%E7%94%A8%E4%B8%8E%E6%81%A2%E5%A4%8D">运行平台</a>。</p>
-<p>控制器、Agent 和站点协调循环可能同时观察同一 Runtime。它们在最新 CR Status 上合并各自负责的事实，并在 Kubernetes 报告 <code>resourceVersion</code> 冲突时有限重试。重试前会再次核对资源 UID、操作版本与类型和 Pod UID；身份已经变化表示旧观察自然结束，由新一轮协调处理。Gitea RPC 位于本地状态重试之外，避免一次远程成功因为 Kubernetes 并发更新而被重复发送。</p>
-<p>执行许可失效或操作被替换时，Agent 取消命令、停止专属 Docker 并退出当前执行循环。Manager 按旧 Pod 的停止事实决定后续操作能否继续，防止取消 RPC 后容器内命令仍在修改数据。新 Manager 尚未恢复当前操作的本地许可时，控制流返回暂时不可用；Agent 重连保留已授予许可的原到期时间，既允许短暂切换，也保证失联不能延长写入权限。明确取消与已完成操作仍返回零许可。SSH、SFTP 和端口转发的普通断连仅释放对应访问连接，不改变生命周期状态。</p>
-<p>操作续租与结果、Metadata 上报使用独立循环，避免慢上报占用续租时间。上报循环先通过本地资源缓存判断是否到达刷新周期或存在待确认结果，实际执行时再读取实时站点、凭据和资源列表。Watch 合并有关配置、身份、目标和结果的变化；单纯的上报代数与启动进度由定期刷新处理，减少无意义的实时读取和路由重建。</p>
+<h2 id="删除"><a class="header" href="#删除">删除</a></h2>
+<p>尚未分配 Manager 的创建记录，以及已经解除绑定的失败记录，可以直接在 Gitea 删除。已有 Manager 的实例进入 <code>deleting</code>，删除操作取代先前请求，Gitea 同时撤销运行期 Token 和 Git SSH 公钥绑定并清除运行信息。</p>
+<p>Manager 撤销访问，确认 Pod 停止并删除，再按资源身份删除 PVC。确认工作负载和卷已清理后，Manager 向 Gitea 提交删除结果。Gitea 清理业务记录、打开码和日志，Manager 再回收用于记录处理结果的 Codespace 自定义资源。保留该资源至结果确认，可以在响应丢失时继续核对删除进度。</p>
 <h3 id="实现验收点-82"><a class="header" href="#实现验收点-82">实现验收点</a></h3>
 <ul>
-<li>未领取的 create 持续等待可用 Manager，并可通过 delete 结束；未领取的 resume 持续等待原 Manager，并可通过 cancel 回到 stopped。</li>
-<li>已领取的 create/resume 执行超时进入明确稳定状态，stop/delete 执行超时继续收敛。</li>
-<li>首次领取和续租的有效期均不超过五分钟或剩余执行时间；小于续租窗口的总时限按实际剩余预算生效。</li>
-<li>未观察或只观察旧版本的 operation 在原租约内重新下发，数据库租约保持不变；精确观察当前版本才续租。</li>
-<li>当前已领取租约到期后不会继续下发或续租，create 收敛到 failed，resume 收敛到 stopped。</li>
-<li>确定性 create/resume 拒绝通过最终提交立即收敛；暂时性基础设施和网络错误保持可重试。</li>
-<li>已经失去 Gitea 业务归属的局部 CR 会收到清理指令，清理完成后完整清单确认资源消失。</li>
-<li>两个 Manager 竞争时只有一个能领取同一操作。</li>
-<li>Manager 暂未恢复许可时不误发撤销；Agent 重连保持原许可期限，到期或收到明确撤销时结束执行。</li>
-<li>新 Leader 不依赖前任进程内状态即可恢复协调。</li>
-<li>Agent 状态、Runtime 资源状态和清单确认并发写入时均被保留，旧操作或旧 Pod 的结果不会进入当前生命周期。</li>
-<li>已完成阶段不会重放，结果未知的阶段提供明确诊断。</li>
-<li>同一操作更换 Pod 后仍使用原执行阶段；只有新的操作版本能够开始新的恢复生命周期。</li>
-<li>工作区克隆中断后可以从临时目录重新准备，已完成的目标仓库会先核对提交再复用。</li>
-<li>空闲上报检查只读取本地缓存；有待上报内容时仍以实时身份和资源状态为准，慢上报不阻塞续租。</li>
-<li>旧操作取消后不在同一 Pod 中启动下一操作；正常删除由 writer finalizer 保证终止顺序，缺失 Pod 自动撤销执行权并收敛到 stopped。</li>
+<li>删除未领取的创建记录不需要等待 Manager；已绑定实例以新删除版本取代此前的操作。</li>
+<li>删除排队后原运行凭据失效。清理过程中已不存在的资源可跳过，同名但 UID 不同的卷不会被误删。</li>
+<li>正常删除完成后，业务记录、工作区卷、运行资源和路由均得到清理。</li>
 </ul>
-<div style="break-before: page; page-break-before: always;"></div><h1 id="数据模型"><a class="header" href="#数据模型">数据模型</a></h1>
-<p>本文定义数据归属、稳定标识和持久化不变量。列名、索引和自定义资源字段以模型、数据库迁移和 CRD 为准。</p>
-<h2 id="数据归属"><a class="header" href="#数据归属">数据归属</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>数据层</th><th>权威内容</th><th>恢复方式</th></tr></thead><tbody>
-<tr><td>Gitea 数据库</td><td>所有权、仓库提交、授权、业务状态、操作和 Manager 绑定</td><td>从数据库恢复</td></tr>
-<tr><td>Kubernetes API</td><td>站点、环境模板、组件、运行意图和资源状态</td><td>由 Manager 控制器重新核对</td></tr>
-<tr><td>Codespace PVC</td><td>工作区、Git 私钥、内部 Docker 和 IDE 数据</td><td>由新的 Runtime Pod 重新挂载</td></tr>
-<tr><td>组件内存</td><td>连接、Leader 工作集和短期授权缓存</td><td>从权威来源重建</td></tr>
-</tbody></table>
-</div>
-<p>每项持久事实只有一个权威来源。展示缓存过期只影响信息是否可见，不改变业务状态。这样恢复过程只需核对权威数据，不需要比较多个副本的更新时间。</p>
+<h2 id="超时故障与恢复"><a class="header" href="#超时故障与恢复">超时、故障与恢复</a></h2>
+<p>排队时间与执行时间分开计算。Manager 领取后，Gitea 发放有限租约。Manager 保存操作后，在后续领取请求中用 <code>ObservedOperation</code> 确认对应版本。精确匹配才续租，重复下发未确认的操作只返回剩余期限。每次执行都有总时限，防止领取后长期没有结果。</p>
+<p>创建或恢复超时分别进入 <code>failed</code> 或 <code>stopped</code>。停止与删除涉及仍可能运行的进程和需要回收的数据，不能仅凭超时宣告完成，因此超时后使用新版本重新排队。Manager 切换时依据 Gitea 操作和 Kubernetes 当前资源恢复处理；Agent 只能在有效执行许可内继续任务。</p>
+<p>完整实例清单用来发现业务记录和平台资源的差异。已保留工作区但运行进程停止，与整条平台实例记录缺失是两种情况：前者可使稳定运行的实例转为 <code>stopped</code>，后者使原本运行或已停止的实例转为 <code>failed</code>。仍在有效创建租约内的实例允许暂未出现在清单中。管理维护与资源回收见<a href="codespace/runtime-platform.html#%E9%AB%98%E5%8F%AF%E7%94%A8%E4%B8%8E%E6%81%A2%E5%A4%8D">高可用与恢复</a>。</p>
 <h3 id="实现验收点-83"><a class="header" href="#实现验收点-83">实现验收点</a></h3>
 <ul>
-<li>每项持久数据都能指出唯一权威来源。</li>
-<li>Manager 丢失进程内状态后能从 Gitea 与 Kubernetes 恢复。</li>
-<li>Gitea 不访问 Kubernetes API 也能执行权限判断和展示业务状态。</li>
-<li>Pod 重建不会丢失 PVC 中的用户数据。</li>
+<li>排队不消耗执行时限；重发操作不代替续租确认，续租不超过本次执行的总时限。</li>
+<li>停止和删除超时后仍有待执行的清理请求，旧版本结果不能提前结束新请求。</li>
+<li>切换 Manager Leader 后，当前操作可以继续；单次上报失败与完整清单确认资源缺失产生不同结果。</li>
 </ul>
-<h2 id="gitea-业务数据"><a class="header" href="#gitea-业务数据">Gitea 业务数据</a></h2>
-<p>Gitea 保存 Codespace、Manager、Manager 注册令牌、Dev Container 模板、运行期凭据、用户 Secret 和附加仓库授权。全局对象与个人对象通过所有者区分，并由查询和数据库约束共同限制可见范围。</p>
-<p>Manager 注册令牌按所有者范围保存当前有效值，站点全局范围使用所有者 <code>0</code>，个人范围使用用户 ID。令牌只负责创建新的 Manager；每个 Manager 另存带随机盐的运行密钥摘要。范围令牌与实例密钥分开保存，使注册令牌轮换只收紧后续注册入口，不会改变现有实例的身份。删除用户时同时清理其个人注册令牌和 Manager。</p>
-<p>Codespace 保存恢复业务状态所需的确定输入：所有者、仓库与锁定提交、环境、当前状态、操作版本、Manager 归属，以及确认后的 Dev Container 来源。仓库配置引用锁定提交中的路径；命名模板保存创建时选定的正文，之后修改模板只影响新环境。</p>
-<p>Gitea 使用数字 Codespace ID 作为数据库、RPC、页面与日志的实例标识。Codespace 平台按 Site UID 与数字 ID 定位运行资源，外部访问别名由 Codespace CR 的 Kubernetes UID 生成。这样多个 Gitea 站点可以使用相同数字 ID，而权限与资源映射仍各自独立。</p>
-<p><code>operation_r_version</code> 表示最新生命周期意图，<code>runtime_operation_r_version</code> 表示当前正在运行的实例由哪一次 create 或 resume 建立。两者分开保存，是因为排队中的 stop 已经增加操作版本，但在 stop 完成前访问入口仍应只接受原运行实例的 Metadata。</p>
-<p>个人保存的 Secret 是创建时可选的值来源，用户确认的非空值加密保存在 Codespace 记录中，恢复继续读取这份实例快照。这样修改或删除个人保存的 Secret 只影响后续选择，已有环境的运行配置保持稳定。运行期 Gitea Token 则按当前权限和生命周期签发；Open Code 只保存摘要、目标和过期时间，并由数据库事务一次消费。三类凭据分别对应实例配置、运行授权和一次访问，保留各自的存储与有效期语义。</p>
-<p>操作创建时间和开始时间分别表达排队与已领取，执行截止时间是 Gitea 保存的当前租约边界。Manager 报告已经持久化的当前版本后，Gitea 才更新截止时间；重新下发未观察操作只读取剩余时间。尚未领取的操作没有执行截止时间：create 等待可用容量并允许用户删除，resume 等待原 Manager 并允许用户取消。<code>manager_id</code> 表示负责执行与清理的 Manager。创建失败后保留该归属，完整资源清单确认实例已清理后才解除，使失败报告和资源删除可以分别重试。</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="数据模型"><a class="header" href="#数据模型">数据模型</a></h1>
+<h2 id="数据归属"><a class="header" href="#数据归属">数据归属</a></h2>
+<p>环境重启时需要区分“用户要做什么”“平台已经做了什么”和“哪些数据必须保留”。这三类信息分别由 Gitea、Kubernetes 和工作区卷保存，不能用某次采样或连接状态互相替代。</p>
+<div class="table-wrapper"><table><thead><tr><th>数据位置</th><th>保存内容</th><th>恢复方式</th></tr></thead><tbody>
+<tr><td>Gitea 数据库</td><td>创建者、代码来源、授权、操作、Manager 绑定和日志长度</td><td>按实例 ID 读取业务状态，与 Manager 上报的清单核对</td></tr>
+<tr><td>Gitea 日志存储</td><td>跨操作累计的实例日志</td><td>依据已确认的字节偏移读取和续写</td></tr>
+<tr><td>Kubernetes API</td><td>站点、环境模板、组件、运行配置、操作及执行进度</td><td>Manager 读取当前资源并继续处理</td></tr>
+<tr><td>工作区 PVC</td><td>仓库文件、Git SSH 私钥、内部 Docker 和持久化的 IDE 数据</td><td>新 Runtime Pod 挂载原卷</td></tr>
+<tr><td>运行信息缓存</td><td>启动阶段、访问入口和资源采样</td><td>由 Manager 重新报告</td></tr>
+</tbody></table>
+</div>
 <h3 id="实现验收点-84"><a class="header" href="#实现验收点-84">实现验收点</a></h3>
 <ul>
-<li>多个未领取的 Codespace 可以同时排队，各自具有独立数字 ID。</li>
-<li>同一数字 ID 在不同站点中定位各自的 CR、路由、日志与权限。</li>
-<li>running 状态始终具有有效的运行实例版本；进入 stopped、failed 或 deleting 后该版本清零。</li>
-<li>创建失败不会留下半条 Codespace、孤立授权或明文凭据。</li>
-<li>每个范围只有最新注册令牌可用于注册；同一有效令牌可以创建多个具有独立密钥摘要的 Manager。</li>
-<li>注册响应之外的查询不返回 Manager 运行密钥，Codespace Manager 不持久化注册令牌。</li>
-<li>模板修改不会改变已有 Codespace 的恢复输入。</li>
-<li>创建时确认的 Secret 值随实例加密保存；修改或删除个人保存的值后，实例恢复仍使用原值，空的自定义输入不注入变量。</li>
-<li>未领取的 create 在容量不足时保持排队并可删除；未领取的 resume 可以取消并回到 stopped。</li>
-<li>未观察 operation 的重新下发不改变执行截止时间，精确观察当前版本后才更新租约。</li>
-<li>create 失败后保留可诊断的 failed 记录和 Manager 归属，完整清单确认资源消失后解除归属，再按失败记录保留期限清理。</li>
-<li>Secret、Open Code 和运行期 Token 的明文不会出现在列表、日志或普通读取接口中。</li>
+<li>Manager 重启后能继续处理已领取的操作，工作区数据随原卷恢复。</li>
+<li>运行信息过期时，Gitea 仍可展示业务状态和读取已保存的日志。</li>
+<li>镜像和构建缓存可以单独清理，工作区卷的保留由实例生命周期决定。</li>
 </ul>
-<h2 id="平台数据"><a class="header" href="#平台数据">平台数据</a></h2>
-<p><code>GiteaSite</code>、<code>EnvironmentTemplate</code> 和 <code>CodespaceComponent</code> 是集群级资源；Codespace CR 位于站点命名空间。集群级组件适合被多个站点按 UID 引用，组件工作负载仍位于管理命名空间，避免把平台入口和缓存复制到每个站点。环境模板使用 <code>metadata.name</code> 作为 Gitea 环境标签，站点用名称和 UID 引用它；这让管理页面、Manager 声明、Gitea 调度和 Runtime 快照比较同一个标识，也允许多个站点安全共享同一模板。CR Spec 保存平台执行所需的固定输入和当前操作，Status 保存控制器观察结果。用户 Secret 和 Gitea Token 通过短期投递进入 Runtime，不写入 CR、标签或注解。</p>
-<p>环境模板保存 Dev Container 平台附加配置、完整的出站代理 URL、直连目标和附加 CA，这些内容共同决定工作负载的构建和运行行为，适合由声明资源持续协调。平台附加配置包括 Web IDE、Features 和一份生命周期脚本。Web IDE 保存规范化的镜像引用、镜像声明的提供方标识和原始 <code>options</code> 对象；镜像为空表示关闭。新建启用 Web IDE 的模板或修改其 Web IDE 配置时，Manager 校验 OCI 元数据和选项，保留所选标签或显式摘要。创建 Codespace 时，这份配置随完整运行配置进入 <code>Codespace.Spec.Runtime</code> 快照。因此模板修改只影响后续创建，已有实例保留原镜像引用与配置；标签指向的内容可以随发布更新，需要固定程序内容时使用显式摘要。镜像格式与更新规则见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md">Provider 概览</a>。</p>
-<p>生命周期脚本以 <code>build</code>、<code>start</code>、<code>stop</code> 参数区分最终镜像构建、每次启动和正常停止。代理需要认证时，用户名和密码使用标准 URL 用户信息表示；管理页面可以读取和编辑完整 URL，因为它本身就是管理员维护的运行配置，运行进程也必须取得同一值。Manager 从运行快照生成 Codespace 自有代理 Secret，Pod 只引用 Secret 键；Image Mirror 和 Build Cache 的代理配置分别从对应组件声明投影到各自已有的 Secret。已有实例在停止、恢复和 Pod 重建后沿用创建时确认的脚本和网络配置。</p>
-<p>提供方镜像通过 OCI 元数据声明身份、协议、选项 Schema、版本和来源，具体格式由 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md">Provider 开发指南</a>维护。Schema 的引用保留在声明内，多架构镜像使用一致的配置语义，使 Manager 可以只读取镜像元数据完成验证。镜像建议只帮助管理员填写地址，官方与第三方提供方使用同一数据模型。</p>
-<p>PVC 是环境数据的持久边界。stop 删除运行工作负载并保留 PVC，delete 确认清理后才回收 PVC。Image Mirror 和 Build Cache 保存可重新生成的性能数据，不属于业务备份。</p>
-<p>块卷初始化事实保存于 CR Status，与已有卷 UID 绑定：空值表示尚未发放格式化许可，<code>started</code> 表示已经发放，<code>ready</code> 表示文件系统检查并挂载成功。该事实不能从 PVC 中的文件推导，因为格式化可能在创建第一个文件前中断；它随 CR 保留，直到数据删除流程完成。</p>
+<h2 id="gitea-业务数据"><a class="header" href="#gitea-业务数据">Gitea 业务数据</a></h2>
+<p>创建事务同时写入实例、初始操作和确认的授权关系。实例保存用户与源仓库 ID、引用类型、锁定的提交、环境标签和 Dev Container 配置来源。仓库配置按提交和路径读取；命名模板保存当时选定的正文。这样修改模板或移动分支不会改变已确认的创建输入。</p>
+<p>附加仓库授权与实例 Secret 的有效期不同。仓库授权记录创建者、源仓库、目标仓库及各项读写范围，请求时检查授权是否仍有效。用户确认的非空 Secret 值则作为实例快照加密保存。修改或删除个人 Secret 只影响以后的选择，恢复沿用快照。</p>
+<div class="table-wrapper"><table><thead><tr><th>凭据</th><th>保存方式与用途</th></tr></thead><tbody>
+<tr><td>Manager 注册令牌</td><td>Gitea 按站点或个人范围保留当前令牌，供该范围内的新 Manager 注册。</td></tr>
+<tr><td>Manager 运行密钥</td><td>注册时交给 Manager，平台保存在受管 Secret 中，Gitea 保存加盐摘要用于认证。</td></tr>
+<tr><td>Git HTTP / API Token</td><td>Gitea 保存加盐摘要用于校验，并保存加密值，使同一运行期间重试申请能取回原值。</td></tr>
+<tr><td>Git SSH 密钥</td><td>Runtime 持有私钥，Gitea 保存公钥和实例绑定；Git 请求还要检查实例状态和仓库权限。</td></tr>
+<tr><td>一次性打开码</td><td>Gitea 保存摘要、用户、Manager、实例、目标端点及过期时间，成功兑换时按条件删除。</td></tr>
+</tbody></table>
+</div>
+<p>停止完成后撤销运行期 Token，保留 SSH 公钥绑定供恢复使用。创建失败或进入删除状态时撤销 Token 和公钥绑定。工作区 SSH 登录使用用户在 Gitea 登记的公钥，与容器内访问 Git 仓库的密钥是两个方向的身份验证。</p>
 <h3 id="实现验收点-85"><a class="header" href="#实现验收点-85">实现验收点</a></h3>
 <ul>
-<li>不同站点的 Codespace 资源位于不同命名空间。</li>
-<li>环境模板只使用 <code>metadata.name</code> 作为环境标签，管理页面、站点引用、Manager 声明和 Runtime 快照看到同一名称。</li>
-<li>站点通过名称和 UID 引用 Gateway、Image Mirror、Build Cache 与环境模板，同名重建的资源不会自动取得旧授权。</li>
-<li>组件配置位于 <code>CodespaceComponent</code>，组件凭据位于管理命名空间中由当前组件 UID 拥有的 Secret。</li>
-<li>完整代理 URL、直连目标和 CA 可以从环境模板或对应缓存组件审计，运行 Secret 只保存可从对应声明或 Codespace 快照重新生成的环境投影。</li>
-<li>Codespace 创建后拥有独立代理 Secret，模板代理 URL 或 CA 的后续修改不会改变已有环境，Pod 重建继续使用同一快照。</li>
-<li>生命周期脚本与环境模板一起进入 Codespace 运行快照；模板后续修改只影响新建实例。</li>
-<li>Web IDE 的镜像引用、提供方标识和原始 <code>options</code> 一起进入 Codespace 运行快照；关闭状态不携带镜像或配置，模板后续修改不会改变已有实例。</li>
-<li>新建或修改启用的 Web IDE 配置时校验镜像元数据与选项；其他模板编辑保留已验证的配置，控制器协调和创建 Codespace 使用保存值。</li>
-<li>标签引用与显式摘要均可保存；官方与第三方 Web IDE 使用同一配置和运行协议，多架构镜像的受支持平台声明一致。</li>
-<li>CR Spec 表达期望，Status 表达观察结果；平台长期 Secret 和 Gitea Token 不写入 CR，管理员明确配置的代理 URL 则按运行配置保存在模板和实例快照中。</li>
-<li>删除 Pod 不会删除 PVC，完成 delete 后不遗留 Codespace 持久资源。</li>
-<li>Image Mirror 丢失后可以回源，Build Cache 丢失后可以本地构建，不影响 PVC 中的环境数据。</li>
-<li>块卷初始化事实在首次设备写入前持久化，Pod 替换保留这一事实。</li>
+<li>创建事务回滚时，实例和本次新增的授权关系一起回滚；已领取任务执行失败则保留可诊断的业务记录。</li>
+<li>撤销附加仓库授权会影响后续仓库访问，修改个人 Secret 不改变已有实例恢复时的值。</li>
+<li>注册令牌轮换后原 Manager 仍能认证；同一实例停止后原运行期 Token 失效，恢复时取得新值。</li>
+<li>同一打开码只能成功兑换一次，普通列表和详情不返回实例 Secret 或运行密钥明文。</li>
 </ul>
-<h2 id="标识并发与清理"><a class="header" href="#标识并发与清理">标识、并发与清理</a></h2>
-<p>Gitea 数字 ID 表示业务关系，Site UID 与该 ID 共同定位平台实例。操作版本区分连续用户意图，Kubernetes UID 区分同名资源实例，目标版本区分 Agent 的连续发布。Gateway 从路由快照建立外部别名到站点与 ID 的映射，Manager 上报 HTTP URL、SSH URI 和工作目录，Gitea 据此生成页面中的命令与编辑器链接。停止和恢复保留 CR，因此外部别名保持稳定。</p>
-<p>创建事务原子保存 Codespace、初始操作和用户确认的授权。领取、完成、超时与恢复通过读取时的状态、操作版本和绑定关系进行条件更新；更新不到记录表示其他请求已经推进状态。用户活动代数独立保护活动更新和自动停止取消，因此用户活动与 Manager 操作结果可以各自收敛。</p>
-<p>Kubernetes Status 按事实来源分工：资源控制器记录 Namespace、Pod、PVC 和条件，Agent 记录启动进度与访问目标，站点协调器记录清单代数、访问入口配置和操作确认。每次写入先读取同一 UID 的最新资源，再核对 generation、操作版本与类型或 Pod UID，并把本流程负责的字段合并到最新 Status。中止操作可以沿用原操作版本，因此版本和类型共同组成操作身份。这样 Agent 上报与控制器观察可以并行推进，Kubernetes 的 <code>resourceVersion</code> 仍负责发现真实冲突，同一次远程 Gitea 调用也不会因本地 Status 重试而重复执行。</p>
-<p>日志按当前操作版本和单调偏移追加。指标、Endpoint 和 ready 信息属于可重建展示数据；Gitea 以持久化的运行实例版本判断它们是否属于当前 Runtime，缓存缺失不阻止已经满足业务前置条件的操作完成。delete 完成后清理业务关系、运行凭据、日志和展示数据。</p>
-<p>Gitea 扫描和删除使用数据库主键定位 Codespace，再比较当前操作快照。数字 ID 从创建记录开始保持稳定，使排队记录也能由用户取消、已领取操作能按执行时限收敛，或随 Manager 关系清理。</p>
+<h2 id="平台数据"><a class="header" href="#平台数据">平台数据</a></h2>
+<p><code>GiteaSite</code>、<code>EnvironmentTemplate</code> 和 <code>CodespaceComponent</code> 是集群级资源。站点按名称和 UID 引用环境模板与组件，名称便于选择，UID 用来区分删除后同名重建的对象。组件工作负载及其身份 Secret 位于管理命名空间，Codespace 自定义资源、Runtime Pod 和 PVC 位于对应站点的命名空间。</p>
+<p>Codespace 的 <code>spec</code> 保存当前操作和创建时的运行配置，包括隔离方式、存储、设备、生命周期脚本、代理及 Web IDE 选项。Web IDE 保存的是管理员确认的镜像引用：标签可以指向新内容，指定摘要才能固定镜像内容。站点网络策略按站点当前规则维护，站点 CA 在下次受控启动时读取。它们和实例保留的模板代理 CA 有不同的更新时机。</p>
+<p>管理员填写的代理 URL 可能包含认证信息，完整值属于受限的模板、实例快照或缓存组件配置。平台据此生成工作负载使用的代理 Secret。用户 Secret 和运行期 Token 则由 Agent 接收并写入易失目录，普通资源查询不承担分发这些凭据的职责。</p>
+<p><code>status</code> 保存控制器观察到的资源和 Agent 报告的执行进度。Kata 块卷的初始化记录与 PVC UID 绑定。发放首次格式化许可前记录 <code>started</code>，文件系统检查和挂载成功后记录 <code>ready</code>。即使在写入首个文件前中断，重试也能识别已经发放过的许可，避免再次格式化已有数据。</p>
 <h3 id="实现验收点-86"><a class="header" href="#实现验收点-86">实现验收点</a></h3>
 <ul>
-<li>状态写入只接受当前操作版本与类型、Pod 身份和目标版本。</li>
-<li>Kubernetes Status 的并发写入保留其他流程已经提交的字段；generation、操作版本或资源 UID 变化时，旧观察结果等待新一轮协调。</li>
-<li>并发领取和完成依靠数据库条件更新与唯一约束只产生一个结果。</li>
-<li>日志只由当前操作按单调偏移追加。</li>
-<li>展示数据过期不触发主状态转换。</li>
-<li>stop 排队或执行期间，Endpoint 只接受建立当前运行实例的 create/resume 版本；新操作版本不能冒充新的 Runtime。</li>
-<li>delete 完成后旧 Token、Open Code 和日志不可继续使用。</li>
-<li>排队记录可以由用户取消；已领取记录可以按执行时限收敛，Manager 删除也能清理相关记录。</li>
-<li>HTTP 和 SSH 外部别名由平台解析为站点与数字 ID；停止恢复保留别名，资源重建后旧 UID 的票据失效。</li>
+<li>站点所引用的模板或组件同名重建后，需要重新确认新 UID。</li>
+<li>修改模板后，已有实例重建 Pod 仍使用保存的运行配置；修改站点网络策略则更新相应站点的策略资源。</li>
+<li>Pod 可以从已保存的代理配置恢复运行环境，用户 Secret 与运行期 Token 由运行凭据通道单独提供。</li>
+<li>更换 Pod 后能够识别原卷的初始化进度；已开始初始化但文件系统无法识别的卷保留数据并报告错误。</li>
 </ul>
-<div style="break-before: page; page-break-before: always;"></div><h1 id="rpc-接口"><a class="header" href="#rpc-接口">RPC 接口</a></h1>
-<p>本文定义跨进程职责、安全边界和重试语义。Gitea 与 Manager 的公共接口以 <code>codespace-proto-go</code> 为准；Manager、Agent、Gateway、Image Mirror、Build Cache 与 Runtime 命令之间的接口由 <code>codespace/internal/rpc</code> 维护。两类接口分别归属跨仓库业务边界和 Codespace 内部运行边界，因此可以独立演进。</p>
-<h2 id="服务边界"><a class="header" href="#服务边界">服务边界</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>服务</th><th>调用方向</th><th>协议归属</th><th>职责</th></tr></thead><tbody>
-<tr><td><code>ManagerService</code></td><td>Manager → Gitea</td><td><code>codespace-proto-go</code></td><td>Manager 身份、生命周期、运行材料、日志、状态和访问判定</td></tr>
-<tr><td><code>ComponentService</code></td><td>Gateway、Image Mirror、Build Cache → Manager</td><td>Codespace 内部</td><td>组件配置、访问授权、Agent 票据和两类缓存的维护许可</td></tr>
-<tr><td><code>AgentControlService</code></td><td>Agent ↔ Manager</td><td>Codespace 内部</td><td>Runtime 命令、结果、心跳和日志</td></tr>
-<tr><td><code>AgentAccessService</code></td><td>Gateway ↔ Agent</td><td>Codespace 内部</td><td>Shell、命令、SFTP、HTTP 和 SSH 端口转发</td></tr>
-<tr><td><code>RuntimeEndpointService</code></td><td>Dev Container → Agent</td><td>Codespace 内部</td><td>通过本地 Unix socket 管理 HTTP Endpoint</td></tr>
-<tr><td><code>RuntimeEventService</code></td><td>Dev Container → Agent</td><td>Codespace 内部</td><td>通过本地 Unix socket 上报实例事件，由 Manager 限流并写入日志</td></tr>
+<h2 id="标识并发与清理"><a class="header" href="#标识并发与清理">标识、并发与清理</a></h2>
+<p>Gitea 用数字 ID 定位实例。平台把站点 UID 与该 ID 组合起来定位工作区，用 Codespace 资源的 UID 生成对外访问别名。停止和恢复保留该资源，因此别名可以保持稳定；具体 HTTP 地址、SSH URI 和工作目录由 Manager 上报。</p>
+<div class="table-wrapper"><table><thead><tr><th>标识</th><th>回答的问题</th></tr></thead><tbody>
+<tr><td>操作版本 <code>operation_r_version</code></td><td>当前领取、日志或结果属于哪次操作？</td></tr>
+<tr><td>运行实例版本 <code>runtime_operation_r_version</code></td><td>哪次成功的创建或恢复提供了当前入口？停止排队时它仍指向原启动。</td></tr>
+<tr><td>交互版本 <code>interaction_generation</code></td><td>空闲判断之后，用户是否又有活动或改变了设置？</td></tr>
+<tr><td>资源 UID、Pod UID 和访问目标版本</td><td>观察结果和访问票据是否仍指向当前对象和进程？</td></tr>
 </tbody></table>
 </div>
-<p>Gitea 接口只表达 Codespace 业务语义；Kubernetes、Pod 和缓存后端留在 Manager 与内部协议。平台使用同一个二进制交付各组件，但 Manager、Agent、Gateway、Image Mirror、Build Cache 和 Runtime 命令运行在不同进程或 Pod 中，仍需要明确的进程间通信。生成代码和调用端统一使用 Connect v2，通过 HTTP 传输适配器承载 Connect/gRPC，复用双向流、取消、背压、消息限制和 mTLS，避免维护额外的自定义传输格式。身份从请求元数据传入认证上下文，业务方法直接接收和返回 Proto 消息。</p>
-<p>服务包名中的 <code>v1</code> 表达 RPC 大版本。兼容的字段增量沿用当前服务，改变必需业务语义的发布使用新的服务大版本，使调用地址本身确定协议边界。Gitea 与 Codespace 同步采用已发布的公共协议模块。</p>
+<p>Gitea 按读取时的状态、操作和 Manager 归属有条件地写入，避免并发领取或迟到结果覆盖新请求。平台更新 <code>status</code> 时核对资源身份和操作，只修改本流程负责的字段。发生 Kubernetes 版本冲突后重新读取并核对，再合并本次观察结果。</p>
+<p>失败记录先保留 Manager 归属，以便平台继续清理。完整清单确认资源已消失后可以解除绑定，再按保留期清理记录。正常删除完成时，Gitea 清理实例、打开码、日志和运行信息；平台按<a href="codespace/lifecycle.html">生命周期</a>回收工作负载和卷。</p>
 <h3 id="实现验收点-87"><a class="header" href="#实现验收点-87">实现验收点</a></h3>
 <ul>
-<li>每个请求都能从认证上下文和消息确定调用者与目标。</li>
-<li>服务路径对应明确的 RPC 大版本，请求字段按该服务的业务语义校验。</li>
-<li>Gitea 协议不包含 Kubernetes 调度或容器网络配置。</li>
-<li>Gitea 与 Codespace 使用同一已发布协议版本。</li>
-<li>公共协议模块只生成 <code>codespace/v1</code>，内部协议只能由 Codespace 导入。</li>
+<li>不同站点相同的数字 ID 分别对应自己的运行资源和路由。</li>
+<li>停止排队时，新的操作版本不能替代运行实例版本；恢复后原 Pod 的票据不能访问新目标。</li>
+<li>并发更新资源状态和访问目标时，两方已确认的有效信息均得到保留。</li>
+<li>迟到的结果不能覆盖当前操作，旧交互版本不能触发自动停止；清理只针对匹配的实例。</li>
 </ul>
-<h2 id="gitea-控制面"><a class="header" href="#gitea-控制面">Gitea 控制面</a></h2>
-<p><code>RegisterManager</code> 使用范围注册令牌换取 Manager ID 和独立运行密钥。该方法不携带 Manager 身份请求头，因为身份正是在这次交换中建立；令牌和名称在服务端校验。注册令牌可重复用于同一范围的多台 Manager，运行密钥只属于一次注册结果。这样管理面可以直接完成接入，而后续所有 RPC 仍具有稳定、可撤销的实例身份。</p>
-<p>注册完成后，Manager 声明自身、领取和完成操作，上报日志、Runtime 信息与资源清单，并按需请求运行材料。所有实例请求使用数字 Codespace ID，Gitea 同时校验认证 Manager 的归属。领取、续期、日志和完成请求携带当前操作版本；running 状态的 Runtime 报告携带建立当前实例的 create/resume 版本。</p>
-<p>Manager 的 Gitea HTTP 客户端默认使用 15 秒请求超时，Gitea 为单次 Manager RPC 设置 30 秒的服务端处理上限，及时释放异常请求占用的资源。心跳和周期元数据刷新间隔均为 30 秒，超过 120 秒没有声明时判定 Manager 离线；元数据与资源观测保留 240 秒有效窗口，使短暂漏报不立即丢失展示信息。这些时序各自按通信和数据用途确定，管理员配置的操作总时限单独控制业务执行预算。</p>
-<p>Runtime Metadata 携带完整 Endpoint URL、<code>ssh://user@host:port</code> 连接 URI 和解析后的 <code>workspace_folder</code>。Manager 使用当前 Gateway 配置、CR UID 和 Agent 上报的容器路径生成连接信息，因为实际地址映射和工作目录属于运行平台。Gitea 校验 HTTP 与 SSH 地址属于该 Manager 声明的 Gateway，并在展示层根据 SSH URI 和工作目录生成 SSH 命令、VS Code 与 Zed 链接。编辑器链接属于页面展示，集中生成可以使编辑器格式变化独立于运行平台发布。</p>
-<p>打开浏览器端点时，Gitea 只复核所选端点的 Gateway 归属；公开端点直接使用上报 URL，私有端点使用同源固定路径 <code>/.gitea-codespace/open</code> 并携带本次授权码。这使认证入口始终与实际目标同源，也使 SSH 配置变化与网页访问各自独立。Workspace 通过端点 ID 识别，显示名称由 Gitea 本地化，普通转发端口的 label 则保留用户定义。</p>
-<p>同一次启动操作按阶段顺序前进，页面使用本地化名称展示。阶段与资源采样都在当前操作版本内比较，分别保留已到达的阶段和较新的采样；这样迟到报告不会覆盖当前进度，恢复后的新操作也可以从初始阶段重新开始。</p>
-<p>Gateway 配置更新进入既有 Metadata 代数和通知流程，Manager 重启可以从 CR 恢复相同地址。启动阶段可以尚未取得路径，发布 ready 时同时提供有效的绝对容器路径。</p>
-<p><code>FetchOperations</code> 使用至少一次交付。<code>ObservedOperation</code> 表示 Manager 已经把该 Codespace ID 和操作版本持久化到 Kubernetes，并持有当前版本的本地执行许可，而不是仅在内存中收到消息。Gitea 对精确匹配当前版本的观察记录续租；未观察或低版本观察会在现有租约内重新返回当前 payload，返回的有效期是数据库租约的剩余时间。Manager Leader 重启后通过一次重新下发恢复本地许可；确定拒绝撤销许可，失败提交暂时不可达时仍会再次收到同一 payload。这个定义使请求和响应丢失可以安全重试，也确保尚未接受或已经拒绝的操作不会因轮询自动延长。</p>
-<p><code>FetchOperations</code> 根据剩余启动容量和可接受的环境标签领取启动任务：正的启动容量允许恢复，创建还需要匹配环境标签；停止和删除使用独立清理容量。运行材料中的 <code>clone_urls</code> 按 Gitea 的 Git 传输偏好排列可用地址，Agent 按顺序尝试，使优先级和失败回退使用同一份输入。</p>
-<p><code>FinalizeOperation</code> 使用 Codespace ID、操作版本和认证 Manager 定位业务操作，验证当前记录后由 Gitea 确定操作类型。创建资源前的确定性失败也使用同一接口，因为业务记录已经具有稳定 ID。过期、重复或已经被新操作替代的最终报告按幂等成功处理，但不能修改当前状态。失败后的资源清理由完整清单确认，使业务失败报告不依赖 Kubernetes 删除速度。</p>
-<p>有效空闲停止设置以 <code>idle_timeout_seconds</code> 表达：零表示关闭，正数表示允许的空闲时长。<code>interaction_generation</code> 标识当前活动观察；空闲停止请求通过 pending、observation_changed 和 not_applicable 区分已排队、需要重新观察和当前不适用，Manager 据此决定后续处理。</p>
-<p>没有任务的轮询返回正常空结果。高频成功轮询可以省略普通 HTTP 请求日志，错误仍保留诊断信息。</p>
-<p><code>RuntimeResourceUsage</code> 表达完整的 CPU、内存和磁盘观察，<code>observed_unix</code> 是参与计算的最早采样时间。Manager 组合完整快照并保持发布时间递增，使 Gitea 可以按同一时间判断整组统计是否仍有效。来源选择、换算和过期规则由<a href="codespace/runtime-platform.html#%E8%BF%90%E8%A1%8C%E8%B5%84%E6%BA%90%E7%BB%9F%E8%AE%A1">运行资源统计</a>定义，Gitea 只消费最终展示结果。</p>
-<p>ManagerService 的请求和响应统一限制为 32 MiB，两端直接使用公共协议包中的常量。传输限制与 Kubernetes 单个持久化对象的大小限制分别生效：前者容纳资源清单等批量消息，后者控制资源保存成本。</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="rpc-接口"><a class="header" href="#rpc-接口">RPC 接口</a></h1>
+<h2 id="边界与版本"><a class="header" href="#边界与版本">边界与版本</a></h2>
+<p>Gitea 与 Manager 交换业务操作、访问授权和运行信息。公共协议源文件位于 <code>codespace-proto-go/proto/codespace/v1</code>，生成的 Go 包位于 <code>codespace/v1</code>。服务名中的 <code>v1</code> 标识这份契约，增加字段沿用同一服务，需要改变既有调用含义时再区分服务版本。</p>
+<p>Manager、Gateway、Agent 和两类缓存组件使用 <code>codespace/internal/rpc</code> 中的内部协议。Pod 身份、连接转发和缓存存储由平台解释，因此这些实现细节可以随运行平台独立更新。</p>
 <h3 id="实现验收点-88"><a class="header" href="#实现验收点-88">实现验收点</a></h3>
 <ul>
-<li><code>RegisterManager</code> 只接受有效范围注册令牌并返回新的 Manager ID、运行密钥、规范名称和 Gitea Web 地址。</li>
-<li>除 <code>RegisterManager</code> 外，ManagerService 方法都要求有效的 Manager ID 与运行密钥。</li>
-<li>注册令牌重置不改变已经签发的运行身份。</li>
-<li>Manager 凭据只能操作对应的 Manager 记录。</li>
-<li>正常声明返回 30 秒的心跳及周期元数据刷新间隔；离线判断依据最近声明时间，展示数据过期只影响可用信息。</li>
-<li>领取、续期、日志、Runtime 报告和完成都校验当前绑定与版本。</li>
-<li>未观察或低版本观察返回当前 operation 且不延长租约，精确观察当前版本才返回续租结果。</li>
-<li>启动容量与环境标签共同决定可领取的启动任务，清理容量独立生效；克隆按照地址顺序尝试并保持固定提交检出。</li>
-<li><code>FinalizeOperation</code> 按 Codespace ID、认证 Manager 和当前操作版本处理结果；资源创建前的失败也能进入终态。</li>
-<li>空闲时长为零时关闭自动停止，活动观察变化后重新判断，已经排队的停止等待既有生命周期完成。</li>
-<li>同一数字 ID 在不同 Gitea 站点中由各自 Site UID 隔离。</li>
-<li>运行材料按请求时的用户和仓库权限生成。</li>
-<li>create/resume 完成不依赖展示缓存命中，后续 Runtime 报告必须匹配持久化的运行实例版本。</li>
-<li>ready Runtime Metadata 包含解析后工作目录与完整访问地址；地址改变后使用新代数上报，Manager 重启仍能从 Codespace 状态恢复。</li>
-<li>上报的 HTTP/SSH 地址通过所属 Gateway 校验，主机沿用 Gateway 的域名配置规则；Gitea 使用同一 SSH URI 与目录生成命令和编辑器入口，端口和目录转义保持一致。</li>
-<li>同一操作版本的阶段保持前进，资源采样按观察时间更新；新操作的阶段从其自身初始进度开始。</li>
-<li>浏览器打开复核所选端点与当前 Gateway 的关系；私有端点进入同源固定认证路径，公开端点保留原 URL，SSH 地址变化不阻断网页打开。</li>
-<li>资源上报使用现有完整消息；同一次快照的时间反映最早参与观察，缺少必要指标时沿用有效快照或等待后续采集。</li>
-<li>两端接受相同大小范围的 RPC 消息，资源保存仍执行自己的对象大小校验。</li>
+<li>Gitea 提供 <code>codespace.v1.ManagerService</code>，Manager 使用公开模块生成的客户端调用它。</li>
+<li>平台组件通过 <code>component.v1</code> 和 <code>agent.v1</code> 协作，Gitea 可以在不了解集群资源类型的情况下完成业务授权。</li>
 </ul>
-<h2 id="组件与-agent"><a class="header" href="#组件与-agent">组件与 Agent</a></h2>
-<p>Gateway、Image Mirror 和 Build Cache 分别使用自己的组件证书连接 Manager。控制流持续复用通过认证的连接；组件证书或信任根更新、连接中的证书到期或 Manager 切换时，组件通过新的 HTTP/2 连接重新认证。Gateway 到 Agent 的业务连接独立于这条控制连接。</p>
-<p>Gateway 在首次连接和重连时上报完整活动状态，Manager 返回配置与 Runtime 路由的完整快照。后续活动确认只携带请求序号和许可时长。Gateway 只接受与当前待确认报告匹配的正时长许可，从报告发出时计算到期时间。这样即使下行配置仍在更新，也能发现上行停报。Gateway 建立用户流前还要取得业务授权和短期 Agent 票据。</p>
-<p>Image Mirror 和 Build Cache 分别以自己的写入者身份每 5 秒上报心跳。Manager 在对应的 30 秒写入租约中记录写入者、配置版本和最新请求序号。组件只接受获取或续约成功且序号匹配的确认，从请求发出时计算许可期限并预留一秒余量。Gateway 和两类缓存的独立配置推送使用零时长，表示只更新配置；Agent 的执行响应则用零时长明确撤销操作许可。</p>
-<p>请求 5 秒未获确认或连接断开时，Registry 在剩余许可内继续服务，失败后间隔一秒重连。原写入者可以通过更高的序号向新 Leader 续租，使进行中的上传得以继续。独立计时器在许可到期时取消访问、上传和清理，即使控制流发送阻塞也能停止读写。明确失去写入权、停用或配置版本变化时，旧实例停止服务。</p>
-<p>每个 Registry 使用自己的维护租约，协调凭据发放和清理：</p>
-<ol>
-<li>Manager 在返回短期凭据前登记最晚到期时间。开始维护后暂停该组件的新凭据发放，将 <code>ReadyAt</code> 设为当前时间和已登记到期时间中的较晚者。</li>
-<li>到达 <code>ReadyAt</code> 后，组件在固定的 10 分钟窗口内等待活动请求结束、复查存储并清理。重连或 Leader 切换时优先恢复原许可，沿用原截止时间。</li>
-<li>组件报告完成或失败后释放维护许可，记录完成时间并保留凭据到期记录。许可过期同样恢复凭据发放。新维护遵守最短清理间隔，回收规则见<a href="codespace/runtime-platform.html#%E5%AD%98%E5%82%A8%E4%B8%8E%E6%B8%85%E7%90%86">存储与清理</a>。</li>
-</ol>
-<p>申请与完成维护分别按请求序号等待 Manager 确认。取消、超时或断开连接会释放等待记录，迟到的响应只能对应原请求。</p>
-<p>Agent 以当前 Codespace CR 和 Pod 身份建立控制流。生命周期命令绑定操作版本，日志使用独立的批量 RPC，避免大量输出阻塞控制命令。Agent 先把执行阶段和结果原子写入 PVC，再向 Manager 上报，重连时复用已经完成的结果。报告中的阶段和结果统一归属 <code>AgentReport</code> 的操作版本，Manager 保存结果时保留这一版本。Agent 执行许可从请求发送时间计算，收到零许可立即清除现有许可并取消执行，使撤销不会被先前较长的许可覆盖。诊断日志使用下述内存发送流程，与执行事实的持久化分别处理。</p>
-<p>Manager 尚未取得当前操作的本地执行许可时返回 <code>Unavailable</code>，同时可以接收该操作的已完成事实；已完成、明确取消或恢复清理中的操作返回零许可。这样暂时无法授权与明确撤销具有不同语义。控制流重连重新建立会话和请求序号，同一操作的已有许可保留原到期时间；操作版本变化立即清除旧许可。续期响应必须匹配当前会话、请求序号和操作版本，因此旧连接或旧操作的响应不能延长当前执行时间。</p>
-<p>Agent 资源报告只包含当次采集成功的指标，缺失项由 Manager 保留仍有效的既有观察。Manager 按来源和指标缓存这些临时数据，组合后才对 Gitea 上报完整统计，因此单项采集失败不会被误解为零使用量。</p>
-<p>块卷挂载前使用 <code>PrepareVolume</code> 请求确认。Manager 根据 mTLS 身份读取当前 CR、Pod 和 PVC，并校验操作许可；首次请求持久记录格式化已开始后返回成功，挂载后确认请求把状态更新为就绪。这个独立请求发生在工作区可写之前，使卷初始化也能获得持久化保护，Agent 仍只访问 Manager 服务。</p>
-<p>Gateway 使用按能力签发的短期票据访问 Shell、命令、SFTP、HTTP Endpoint 或回环端口。票据中的 <code>format_version</code> 标识签名内容格式，与 RPC 服务版本分别管理；签名覆盖期限、实例、Pod、目标版本和访问能力，Agent 按这些事实验证访问。Shell 与命令是两种独立能力，因为 SSH Shell 请求可以在没有 PTY 时通过标准输入接收脚本，而命令请求携带需要由登录 Shell 求值的明确内容。PTY 是这两种请求都可以附带的终端属性。Manager 按请求的能力签发票据，Agent 校验票据后执行相应操作。VS Code Remote-SSH 等客户端因此可以通过无 PTY Shell 执行初始化脚本。Dev Container 通过挂载的 Unix socket 管理 Endpoint，不需要访问 Manager 网络端口。</p>
-<p>远程转发复用同一票据模型，监听和接受连接分别授权。<code>ReverseTCPListen</code> 携带监听 ID、地址和端口。Agent 在主容器网络命名空间中绑定地址；端口为零时由内核分配，实际端口通过 <code>reverse_tcp_ready.port</code> 返回。监听流随后报告连接 ID，Gateway 为每个连接建立独立的 Access 流。监听 ID 和连接 ID 只在本次 Runtime 中有效。待领取和已建立的连接共享数量上限，待领取连接在 30 秒后自动释放。</p>
-<p><code>Access</code> 的 <code>accepted</code> 表示 Shell、命令或 SFTP 的 Docker exec 已成功附着，或者 TCP 目标已实际连接。HTTP Endpoint 与 SSH 端口转发共用 TCP 消息语义：<code>stdin</code> 与 <code>stdout</code> 传输数据，<code>stdin_eof</code> 只结束向目标发送，<code>stdout_eof</code> 只表示目标停止发送，<code>exit_status</code> 表示执行结束。两个方向分别结束，因此 HTTP Transport 能及时发现上游空闲连接关闭，SSH 客户端也能在收到 EOF 后继续发送剩余输入。stderr 保持为容器进程的独立诊断通道，SFTP 适配器最多保留 4 KiB 诊断用于失败说明；TCP 拨号和传输错误直接通过 RPC 返回。</p>
-<p>SSH 本地转发连接主容器，HTTP Endpoint 连接端点所属容器。正反向 TCP 共用 Access 数据流，单条 RPC 消息上限为 256 KiB，输出按最多 32 KiB 分块。请求取消、Runtime 停止或执行目标替换时，Agent 取消正在建立的连接并关闭相关数据流。目标容器选择和网络命名空间的处理见 <a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>。</p>
-<p>收到 <code>stop_listening</code> 后，Agent 停止监听并关闭待领取的连接，然后发送 <code>exit_status=0</code>。Gateway 等待已发起的 SSH 通道打开操作结束，再向客户端确认取消。已建立的连接继续传输，直到各自的数据流结束。监听控制流意外中断时，Gateway 关闭所属 SSH 连接，使客户端能够发现转发失效。</p>
-<p>内部 Proto 生成到 <code>codespace/internal/rpc</code>，从 Go 包边界上阻止其他仓库依赖运行实现。需要跨越 Gitea 与 Manager 的业务类型由公共协议定义，内部协议直接引用这些类型，避免维护重复消息。</p>
+<h2 id="managerservice"><a class="header" href="#managerservice">ManagerService</a></h2>
+<p>Manager 主动连接 Gitea。注册时使用站点或个人注册令牌，之后使用独立的 Manager ID 和运行密钥。涉及具体实例的调用还要验证其归属，首次领取时由 Gitea 确定绑定关系。</p>
+<div class="table-wrapper"><table><thead><tr><th>方法</th><th>用途</th></tr></thead><tbody>
+<tr><td><code>RegisterManager</code></td><td>注册并返回 Manager 身份和运行密钥。</td></tr>
+<tr><td><code>CheckManager</code>、<code>DeclareManager</code></td><td>前者检查身份；后者报告入口、环境标签和在线状态，并更新心跳。</td></tr>
+<tr><td><code>FetchOperations</code>、<code>FinalizeOperation</code></td><td>领取操作、确认已接收的任务并续租，提交执行结果。</td></tr>
+<tr><td><code>UpdateLog</code></td><td>按实例日志偏移提交当前版本的输出。</td></tr>
+<tr><td><code>ReportRuntimeMetadata</code>、<code>ReportInstances</code></td><td>分别报告单个实例的运行信息和 Manager 管理的实例清单。</td></tr>
+<tr><td><code>RequestRuntimeAccess</code></td><td>校验实例和 Git SSH 公钥，返回运行期 Token、实例 Secret 快照和 Git SSH 主机信任信息。</td></tr>
+<tr><td><code>RequestIdleStop</code></td><td>根据观察到的空闲时长设置和交互版本申请自动停止。</td></tr>
+<tr><td><code>ValidateOpenToken</code>、<code>ValidatePublicEndpoint</code></td><td>分别兑换一次性打开码和校验公开端口。</td></tr>
+<tr><td><code>VerifySSHPublicKey</code>、<code>RevalidateGatewaySession</code></td><td>校验 SSH 公钥登录，以及复核已有浏览器或 SSH 会话。</td></tr>
+</tbody></table>
+</div>
+<p><code>FetchOperations</code> 分别报告启动和清理容量，可接受的环境标签只限制新建任务。恢复中的 Manager 可以确认已持有的操作，完成资源核对并上线后再领取排队任务。Manager 保存操作后，用 <code>ObservedOperation</code> 回报实例 ID 和操作版本；只有匹配的确认才能续租，未确认的操作可在剩余租期内重发。禁用 Codespace 后，Gitea 可对已观察的启动任务返回对应的中止命令，沿用原操作版本，平台据命令类型执行清理。</p>
+<p>运行信息有自己的更新序号。启动期间按当前启动操作校验，运行期间按建立该实例的启动版本校验。相同序号的入口和启动信息应一致，资源采样可按采样时间独立更新。Manager 上报完整端点 URL、<code>ssh</code> URI 和 <code>workspace_folder</code>；Gitea 校验地址并生成界面所需的命令和编辑器链接。</p>
 <h3 id="实现验收点-89"><a class="header" href="#实现验收点-89">实现验收点</a></h3>
 <ul>
-<li>Gateway、Image Mirror 和 Build Cache 控制流重连使用新的 mTLS 连接，Manager 核对组件角色与 UID。</li>
-<li>只有当前请求的有效确认才能续期，独立配置推送及迟到或重复的确认保持原许可期限。</li>
-<li>Gateway 重连能恢复完整路由，配置存在且 Runtime 列表为空时清空路由，普通心跳保持现有配置。</li>
-<li>Agent 报告的阶段与结果使用同一操作版本；已经完成的操作返回零许可，Agent 收到零许可后清除旧期限并取消尚在执行的任务。</li>
-<li>控制流暂时中断时按剩余许可重连；明确撤销授权后停止相应服务，取消请求会释放连接。</li>
-<li>Manager 许可暂不可用时接收当前版本的事实并返回 <code>Unavailable</code>；重连保留同一操作的原许可期限，操作版本变化清除旧许可，续期只接受匹配当前会话、请求序号和操作版本的响应。</li>
-<li>Agent 票据只适用于一个 Runtime、Pod、目标版本和访问能力。</li>
-<li>无 PTY Shell 能持续读取标准输入直到 EOF；命令请求必须携带非空命令，二者不能共用同一能力票据。</li>
-<li>TCP 目标连接成功前不会发送 <code>accepted</code>，Shell、命令与 SFTP 在 exec 附着后发送确认。</li>
-<li>TCP 数据先于对应方向的 EOF 到达，单向 EOF 保留反向传输，stderr 不进入 HTTP、WebSocket 或 SFTP 数据。</li>
-<li>请求取消能够取消尚未完成的拨号，并释放已建立的 TCP 连接；Runtime 停止和执行目标替换执行相同清理。</li>
-<li>TCP 连接与传输错误通过 RPC 返回，Shell、命令和 SFTP 保留 exec 退出状态；正常 TCP 结束保留独立的半关闭语义。</li>
-<li>IPv4-only 和 IPv6-only 服务都在目标容器中连接；Agent 同端口的回环服务不会被选中，Compose Endpoint 连接其实际所属容器。</li>
-<li>日志队列满或上传失败时，控制命令和执行结果继续按生命周期事实推进。</li>
-<li>单项资源采集成功即可更新对应缓存；发往 Gitea 的统计仍是完整快照。</li>
-<li>Dev Container 可以通过本地 socket 增删和查询 Endpoint。</li>
-<li>监听与接受连接使用独立票据。取消监听保留已建立的连接，SSH 会话断开后回收该会话的全部转发。</li>
-<li>同一 SSH 会话可以持有多个转发。取消确认后该监听停止打开新通道；重新绑定使用新的监听 ID。</li>
-<li>公共业务类型在公共协议中只有一份定义。</li>
-<li><code>PrepareVolume</code> 只接受当前身份和操作许可；格式化请求重复调用明确失败，挂载成功确认可重复提交。</li>
-<li>Image Mirror 和 Build Cache 的许可分别来自对应组件一次成功获取或续约租约的确认；发送、等待和服务运行均受对应许可到期控制。</li>
-<li>两类缓存分别登记凭据到期时间。重连和 Manager 重启后，已有维护许可的 <code>ReadyAt</code> 与截止时间保持不变；维护结束或许可过期后恢复新凭据发放。</li>
-<li>心跳确认延迟时，原写入者可在剩余许可内重连续租；阻塞到许可到期时，旧实例停止读写。取消或超时的维护请求不会被后来的确认误判为成功。</li>
+<li>首次领取之后，只有绑定的 Manager 可以为该实例申请凭据、更新运行信息或提交结果。</li>
+<li>启动容量耗尽时仍可领取清理任务；同一操作重复下发只使用原租约剩余时间。</li>
+<li>停止排队时仍按原启动版本识别运行信息；同一更新序号可以接收更新的资源样本，但不能改写访问地址。</li>
+<li>同一私有打开码只能兑换一次；公开端口改为私有后，新的公开授权检查会拒绝访问。</li>
 </ul>
-<h2 id="操作日志"><a class="header" href="#操作日志">操作日志</a></h2>
-<p>Manager 是向 Gitea 提交日志的唯一主体。基础设施进度在 Manager 内产生，Agent 的阶段与命令输出通过 <code>UploadLogs</code> 提交；实例内脚本和 Provider 通过公共事件命令提交运行期诊断。这些来源进入实例当前操作的同一个内存队列，按 Manager 接收顺序发送；操作输出保留原始时间戳，公共事件由 Manager 生成时间戳。这让 Pod 创建之前就有进度，运行期间也能留下应用诊断，同时把偏移和网络重试集中在发送层。</p>
-<p>Agent 在入队前完成凭据脱敏、UTF-8 整理和拆行，单行最多 32 KiB。Agent 输出与 Manager 诊断共用脱敏实现，同时识别已知凭据的原文、URL 编码、Base64 和 JSON 转义形式；多行凭据按整体及各行处理，因为日志既可能来自命令输出，也可能来自序列化的状态消息。队列达到 64 行或约 128 KiB 时发送；低流量通过 1 秒定时器形成批次，持续产生新日志不会重置等待时间。每批 RPC 携带操作版本和日志行，Manager 校验当前 Pod 身份、操作版本和批次大小后入队。回复表示已处理接收请求；实际到达 Gitea 的时间由独立发送流程决定。Agent 请求出错或回复丢失时放弃该批次，因为 Manager 可能已接收，后续批次继续提交。</p>
-<p>Agent 每操作的队列预算为 1 MiB；Manager 每操作为 1 MiB、全部操作合计为 64 MiB。预算包含正在上传的数据和行记录开销。达到预算时丢弃新日志，在随后有空间时追加汇总的丢失行数。日志是诊断信息，接受进程重启、网络异常或内存满时的少量缺失，换取生命周期执行和资源使用的可预测性。队列、发送偏移和进度去重信息都由进程内存管理；执行报告继续按生命周期要求持久化。</p>
-<p>每个操作只有一个 Manager 发送流程。初始化时使用 <code>UpdateLog</code> 的空 <code>Lines</code>、<code>Offset = 0</code> 查询远端末尾，然后发送不可变批次；成功后采用 Gitea 返回的 <code>NextOffset</code>。发送位置由日志接口确认，使 Manager 重启后的发送从已保存的末尾接续，操作领取只传递执行所需的输入与租约。</p>
-<p>暂时错误由发送层按 1、2、4、5 秒的间隔重试，每次 RPC 最多 5 秒，同一批次保持内容、时间戳和偏移不变，使响应丢失后的重试能够复用 Gitea 的重放确认。偏移冲突或空缺时放弃冲突批次，重新查询末尾后继续。操作过期、实例消失或达到日志上限时结束发送；其他永久请求错误记录本地诊断并结束。网络等待在队列锁之外进行，各实例独立发送。</p>
-<p>Agent 命令结束后提交剩余半行并通知执行结果，输出上传独立保留最多 5 秒。Manager 写入一次操作完成摘要；创建或恢复成功的运行实例保留发送器，以接收之后的事件，停止、删除和失败操作则保留最多 5 秒尾部发送时间。结果提交和资源清理不等待日志排空。站点停用、领导权结束、操作替换及实例删除都会结束对应发送流程。Manager 重启后，当前有效运行实例的事件可以从 Gitea 已保存的末尾恢复发送，不重复历史操作摘要。</p>
-<p>公共事件使用 <code>RuntimeEventService.Emit</code> 进入 Agent 的现有 Unix Socket，再通过已有 mTLS 客户端调用 <code>AgentControlService.ReportEvent</code>。请求只携带类型和正文，Manager 根据当前 Agent 身份确定实例和操作版本。类型为 1 至 48 个 ASCII 字母、数字、点、下划线或连字符；正文为非空 UTF-8，最多 16384 字节，支持多行。Agent 在用户代码执行前准备凭据脱敏信息，Manager 为每个物理行添加 <code>[EVENT] [type]</code> 前缀；事件是用户代码的自述，不修改状态或活动计时。命令用法见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/docs/events.md">公共事件指南</a>。</p>
-<p>Manager 通过 <code>--event-max-per-second</code> 接收正整数限额，默认每实例最近一秒最多接收五条，Helm 对应 <code>events.maxPerSecond</code>。同一实例的调用者和事件类型共用计数，多行消息只算一条；操作版本变化保留计数，实例清理释放计数，领导权变更后允许重新计数。事件按完整格式化后的内存大小一起接收或拒绝，超限直接返回 <code>ResourceExhausted</code>，不会排队等待额度。成功只确认接收入队，Gitea 最终保存由原有发送流程处理；事件不单独持久化，少量丢失符合诊断日志的用途。</p>
+<h2 id="componentservice"><a class="header" href="#componentservice">ComponentService</a></h2>
+<p>Gateway 用 <code>GatewayControl</code> 报告活动连接和工作区会话，接收当前配置和路由。<code>AuthorizeGateway</code> 通过 Manager 请求 Gitea 作出访问决定；<code>IssueAgentAccess</code> 为当前运行目标签发短期票据。<code>LookupWorkspaceSession</code> 用于跨副本确认工作区会话能否续期。</p>
+<p>Image Mirror 和 Build Cache 使用同一套 <code>CacheControl</code> 消息，但各有独立的身份、配置和写入许可。缓存组件上报使用量和清理结果；回收数据前申请维护许可，完成后按许可标识确认。这样一类缓存维护时，另一类仍可继续工作。</p>
+<p>控制连接与运行许可的有效期分开处理。短暂断线时，已取得的许可在剩余期限内有效，重连后按当前身份取得完整配置。组件根据对应报告的确认更新期限，单独推送配置不会续期。这让短暂的 Leader 切换不必打断所有服务，同时限制了失联组件继续工作的时间。</p>
 <h3 id="实现验收点-90"><a class="header" href="#实现验收点-90">实现验收点</a></h3>
 <ul>
-<li>Pod 创建前产生接收进度，PVC、调度、容器等待、停止和删除进度能够与 Agent 输出进入同一操作日志。</li>
-<li>日志批次保留原始时间戳并按接收顺序发送；Manager 响应丢失后重发相同批次只追加一次。</li>
-<li>发送流程初始化时查询远端末尾，每次成功后采用返回的偏移继续提交。</li>
-<li>Agent 上传回复丢失后仍能提交后续日志，并在后续输出中汇总丢失情况。</li>
-<li>阻塞上传时，正在发送的批次仍计入每操作和全局内存预算。</li>
-<li>偏移冲突后重新取得远端末尾，重启后也从远端当前末尾接续。</li>
-<li>低速持续输出触发定时上传；日志排空到期后执行结果仍能完成提交。</li>
-<li>日志终止或站点关闭会释放队列与发送流程，其他实例继续正常发送。</li>
-<li>创建、恢复成功后可以继续接收事件，Manager 重启后接续远端末尾且不重复历史摘要。</li>
-<li>公共事件通过当前 Agent 身份归属实例，已知凭据在转发前脱敏，正文按 UTF-8 字节数校验。</li>
-<li>并发事件共用实例速率额度，操作切换保留最近一秒计数，多行事件整体入队或整体拒绝。</li>
-<li>停止、删除及失败收尾不等待事件送达；已有永久日志错误不会被后续事件反复重开。</li>
+<li>Gateway 收到的路由能定位站点、工作区、Pod 和访问目标，签票时再次核对目标身份。</li>
+<li>单个组件的确认只更新自己的许可；许可到期后，该组件停止提供依赖该许可的服务。</li>
+<li>控制流重连恢复完整配置；相同配置下，Gateway 可以在原许可内保留现有连接。</li>
 </ul>
-<h2 id="错误重试与关闭"><a class="header" href="#错误重试与关闭">错误、重试与关闭</a></h2>
-<p>接口使用标准 RPC 状态区分参数、认证、权限、对象、状态冲突和暂时不可用。写操作通过操作版本、资源 UID、Metadata 代数或稳定资源键实现幂等。</p>
-<p>请求校验错误明确标记为参数错误，已知业务冲突映射到对应状态。数据库、缓存和其他未分类内部故障返回脱敏的 Internal，服务端记录诊断原因；取消和超时保留各自的状态。FailureDetail 只携带调用端实际使用的分类，代数和日志偏移的一致性由服务端校验以及成功响应共同保证。</p>
-<p>跨组件连接通过应用层身份校验。控制流按请求等待确认，已确认的许可期限决定断连后还可服务多久。长时间运行的会话可以持续传输，单次建连和授权请求各有超时；关闭组件时停止接收新请求并释放已有连接。</p>
+<h2 id="agentcontrolservice-与访问服务"><a class="header" href="#agentcontrolservice-与访问服务">AgentControlService 与访问服务</a></h2>
+<p>Agent 向 Manager 建立绑定 Pod 身份的双向认证连接。<code>PrepareVolume</code> 协调首次格式化和挂载确认；<code>Control</code> 双向传递执行进度、运行凭据、许可和访问票据验证密钥。<code>UploadLogs</code> 和 <code>ReportEvent</code> 分别提交执行输出与运行期事件。</p>
+<p><code>AgentAccessService.Access</code> 由 Runtime Pod 提供。Gateway 直连 Agent，先提交票据和请求类型，校验通过后再传输数据。Shell、命令、SFTP、HTTP 端点、回环 TCP 和反向 TCP 使用独立授权。反向 TCP 的监听与接收连接分别授权，监听成功时返回实际端口。TCP 两个方向分别结束发送，使客户端发完请求后仍能读完响应。</p>
+<p>开发容器内的命令通过私有 Unix 套接字调用 <code>RuntimeEndpointService</code> 和 <code>RuntimeEventService</code>。前者查询、设置和删除端口，后者提交事件。Agent 负责与 Manager 通信，命令只需描述当前工作区的操作。</p>
 <h3 id="实现验收点-91"><a class="header" href="#实现验收点-91">实现验收点</a></h3>
 <ul>
-<li>同类失败在不同服务中使用一致的 RPC 状态。</li>
-<li>客户端错误不暴露内部查询和目标地址，错误与诊断日志均不输出 Token、Secret 或私钥。</li>
-<li>网络重试不会创建第二个操作、Runtime 或命令执行。</li>
-<li>慢客户端和关闭中的连接不会无限占用资源。</li>
+<li>Agent 收到零时长许可时停止对应操作；建立新连接前校验票据签名、有效期、站点、实例、Pod、目标版本和访问能力。</li>
+<li>非交互命令可以从标准输入接收内容；TCP 单向结束后另一个方向仍可传输数据。</li>
+<li>端口变更由当前 Agent 发布，事件经 Manager 进入相应实例的日志队列。</li>
 </ul>
-<div style="break-before: page; page-break-before: always;"></div><h1 id="部署要求"><a class="header" href="#部署要求">部署要求</a></h1>
-<p>本文面向集群管理员，说明上线所需的平台能力和验收场景。安装命令与 values 由 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md">Helm chart README</a> 维护。</p>
-<h2 id="kubernetes-基础能力"><a class="header" href="#kubernetes-基础能力">Kubernetes 基础能力</a></h2>
-<p>Manager 连接一个逻辑 Kubernetes 集群。集群需要提供 CRD、Lease、PVC、NetworkPolicy、RuntimeClass 和 Service，并支持 Web IDE 所用的 <code>image</code> volume 及其 <code>subPath</code> 挂载；最低 Kubernetes 与容器运行时版本见 Helm 指南。由 Manager 发布 HTTP Endpoint 时还需要 Ingress 控制器。Helm chart 安装 CRD、RBAC、Manager、内部服务、管理服务和网络策略。Gateway、Image Mirror 和 Build Cache 在管理页面创建后由 Manager 部署，因此 Helm 只负责控制面，不需要预先知道组件数量和域名。</p>
-<p>管理页面从 Kubernetes API 读取 RuntimeClass、StorageClass、IngressClass、TLS Secret 与 cert-manager Issuer 并提供选择，保存时 Manager 再次确认引用仍然存在且类型匹配。资源数量使用数值与单位分离的输入方式，最终保存为 Kubernetes 原生 quantity 或运行时 duration。这样管理员能够直接使用集群已经声明的能力，同时保留 Kubernetes 调度、证书和容量语义。</p>
-<p>管理服务默认为 <code>ClusterIP</code>，首次配置通过 <code>kubectl port-forward</code> 完成。管理页面使用浏览器当前地址，不要求配置固定的公开 URL；启用 Helm Ingress 时 host 与 TLS Secret 可按入口控制器能力分别配置。Manager 多副本使用 Lease 选举；健康副本保持 Ready，内部 RPC 与管理服务只选择当前 Leader。Ready 表示副本可以参与接替，Leader 标签表示副本可以处理有状态请求，这两个信号分别服务可用性和单写者约束。</p>
+<h2 id="日志与运行期事件"><a class="header" href="#日志与运行期事件">日志与运行期事件</a></h2>
+<p>Manager 汇总基础设施进度和 Agent 输出，通过 <code>UpdateLog</code> 按字节偏移追加。成功响应返回下一偏移；响应丢失时可以按原偏移重发相同内容。日志按实例累计，写入时核对当前操作版本。成功启动后仍可使用该版本上报运行期事件，直至操作版本改变。</p>
+<p>事件类型和正文由 Agent 与 Manager 校验。Manager 按实例限制每秒接收量，所有调用方共享额度。多行消息计为一次事件，整条消息入队才返回成功。限流或队列已满时返回资源耗尽。用法与限制见<a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/docs/events.md">工作区事件</a>，部署参数见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#configure-event-limits">Helm 配置</a>。</p>
+<p>日志用于诊断，入队成功不代表 Gitea 已持久保存。进程重启或环境停止时可能丢失尚未发送的内容。平台对已知凭据做脱敏，调用方仍应避免把应用自行管理的密钥写入事件。</p>
 <h3 id="实现验收点-92"><a class="header" href="#实现验收点-92">实现验收点</a></h3>
 <ul>
-<li>启动检查能指出缺失的 API、CRD 或 RBAC 权限。</li>
-<li>默认安装只提供集群内管理入口，端口转发可以完成首次配置。</li>
-<li>内部 RPC 与管理服务只把流量发送给当前 Leader。</li>
-<li>Manager 的选举租约、每个缓存组件的写入租约和维护租约都位于管理命名空间。</li>
-<li>Helm 安装后存在 <code>GiteaSite</code>、<code>EnvironmentTemplate</code>、<code>CodespaceComponent</code> 和 <code>Codespace</code> 四类 CRD。</li>
-<li>每个 Gateway 组件都有同名 ClusterIP Service，固定使用 <code>80/http</code> 与 <code>22/ssh</code>；Manager 只在选定发布方式时创建组件对应的 Ingress 和独立 SSH LoadBalancer Service。</li>
-<li>RuntimeClass、StorageClass、IngressClass、TLS Secret 与 Issuer 均可从管理页面选择，资源删除后旧引用不能继续保存。</li>
-<li>CPU、内存、存储、缓存容量和时长按明确单位输入并转换为可解析的原生值。</li>
+<li>同一批内容重试只追加一次，偏移不连续或同一偏移内容冲突时返回错误。</li>
+<li>服务运行期间可接收事件，事件既不改变生命周期状态，也不延长空闲计时。</li>
+<li>队列或传输故障不阻止操作结果提交和资源清理。</li>
 </ul>
-<h2 id="隔离存储与设备"><a class="header" href="#隔离存储与设备">隔离、存储与设备</a></h2>
-<p>每个环境模板绑定运行方式、StorageClass、资源限制和 Dev Container 附加配置。Kata 与 Sysbox 进一步选择 RuntimeClass，该资源需要使用 <code>codespace.gitea.dev/isolation=kata</code> 或 <code>codespace.gitea.dev/isolation=sysbox</code> 标签声明隔离方式，Manager 才会把它作为对应模板选项。Native 使用集群默认 CRI，不保存 RuntimeClass，并从 Node 可分配扩展资源中选择 Device Plugin 设备。这样集群安装结果与模板选择使用同一份可查询事实，保存接口也能在创建工作负载前发现运行时、存储或设备能力不匹配。保存成功后，模板控制器依据这些依赖的实际可用性自动维护就绪状态，使依赖变化能够直接反映到管理页面。</p>
-<p>Kata 需要硬件虚拟化或可用的嵌套虚拟化；Sysbox 需要受支持的内核、容器运行时和存储驱动。Kata 的工作区卷以块设备进入来宾，Sysbox 与 Native 的工作区卷以文件系统挂载；Manager 根据运行方式选择对应形式。Native 通过 Kubernetes 扩展资源和 Device Plugin 分配设备，Manager 把同一设备数量写入 Pod requests 与 limits，让 kubelet 保持唯一的设备分配权威。模板再选择 CDI 或手动映射，将 Runtime 已获得的设备传给主 Dev Container；额外节点路径由管理员在模板中显式授权。</p>
-<p>Kata 的容器运行时处理器需要启用 <code>privileged_without_host_devices=true</code>，使来宾内的特权操作与宿主机设备授权相互独立。部署时核对 RuntimeClass 实际选择的处理器、containerd 配置和 Pod 挂载，确认工作区使用来宾设备。</p>
-<p>Kata 与 Sysbox 分别按官方文档安装，并先在专用节点池使用平台镜像和目标 StorageClass 完成真实 Pod 验证。Native 节点需要验证默认 CRI 能够运行平台所需的嵌套 Docker，并为模板需要的资源安装 Device Plugin。选择 CDI 传递时，准备节点 CDI 定义及 Runtime 所需的设备、挂载和 hook 依赖；选择手动映射时，验证声明路径与设备权限即可。设备选择和路径边界见<a href="codespace/runtime-platform.html#native-%E8%AE%BE%E5%A4%87%E4%B8%8E-cdi">Native 设备设计</a>。每个 Codespace 使用独立 PVC，StorageClass 需要适配所选运行方式、节点和扩容策略。</p>
-<p>三种运行方式都需要支持 TUN/TAP 和网络命名空间。Kata 使用来宾内核提供的设备，Sysbox 和 Native 从节点挂载 <code>/dev/net/tun</code>。Agent 启动时以运行时身份检查设备，因此部署时还要用普通用户验证能否接入已分配的接口。设备权限和接口归属见<a href="codespace/runtime-platform.html#%E5%AE%B9%E5%99%A8%E7%BD%91%E7%BB%9C%E5%AE%9E%E9%AA%8C">容器网络实验</a>。</p>
-<p>端口转发要求 Agent 可以进入目标容器的网络命名空间。分别在主容器和 Compose 辅助服务中启动回环服务并核对响应，才能确认访问的是目标容器，而不是 Agent 自身的服务。</p>
+<h2 id="错误重试与关闭"><a class="header" href="#错误重试与关闭">错误、重试与关闭</a></h2>
+<p>调用方按 RPC 状态区分无效参数、访问拒绝、状态冲突、容量不足和暂时不可用。连接暂时中断时，根据操作版本、运行信息序号或日志偏移重试可重复的请求。状态已经改变时先读取当前状态，避免把旧结果用于新实例。已建立的终端与 TCP 连接有自己的输入输出进度，重新建连需要重新授权。</p>
 <h3 id="实现验收点-93"><a class="header" href="#实现验收点-93">实现验收点</a></h3>
 <ul>
-<li>模板引用的 RuntimeClass、StorageClass 与扩展资源可用时自动就绪，任一适用依赖失效时状态会指出具体资源。</li>
-<li>每个可选 RuntimeClass 都带有与实际运行方式一致的 <code>codespace.gitea.dev/isolation</code> 标签。</li>
-<li>管理页面中 RuntimeClass 与隔离方式联动，StorageClass 来源于当前集群；不存在的资源无法保存。</li>
-<li>Kata 与 Sysbox 创建的 PVC 分别采用块模式与文件系统模式。</li>
-<li>Native 使用默认 CRI 和文件系统 PVC，已分配设备通过所选 CDI 或手动映射进入主 Dev Container，配置的远程用户可以实际访问设备；节点路径与管理员授权一致。</li>
-<li>Kata 的运行时处理器启用 <code>privileged_without_host_devices=true</code>，特权容器的可见设备符合来宾隔离要求。</li>
-<li>工作区创建和恢复后，主容器的普通用户都能接入分配给自己的 TAP 接口。</li>
-<li>SSH 反向转发可以在主容器内分配并访问动态端口，停止 Runtime 后释放监听和连接。</li>
-<li>Runtime 内 Docker 可用，并且无法访问节点容器运行时或 Kubernetes API 身份。</li>
-<li>在主容器和 Compose 辅助服务中分别验证 IPv4 和 IPv6 回环访问；容器重建后转发指向新的网络命名空间。</li>
-<li>Runtime Pod 按模板声明 CPU、内存请求及可选上限，设备数量由 Device Plugin 分配；PVC 按模板申请容量，实际可用空间和容量约束由存储实现提供。</li>
-<li>Pod 替换后 PVC 数据可以由新的 Runtime 恢复。</li>
+<li>旧操作的最终结果不会覆盖新操作，过期票据无法建立新连接。</li>
+<li>授权被明确拒绝时终止对应访问；暂时失联时按剩余许可和会话复核规则处理。</li>
+<li>客户端错误提供可判断的原因，诊断信息对已知凭据脱敏。</li>
 </ul>
-<h2 id="镜像缓存与网络"><a class="header" href="#镜像缓存与网络">镜像、缓存与网络</a></h2>
-<p>Manager、Gateway、Image Mirror、Build Cache 和 Runtime 使用同一个核心平台镜像引用，但作为独立工作负载运行。Web IDE 使用独立发布的提供方镜像，通过 Runtime Pod 的只读 <code>image</code> volume 交付程序；启动流程见<a href="codespace/runtime-platform.html#web-ide-%E4%BA%A4%E4%BB%98%E4%B8%8E%E5%90%AF%E5%8A%A8">Web IDE 交付与启动</a>。保存 Web IDE 配置时 Manager 读取 OCI 元数据，Pod 启动时由 Kubernetes 拉取并挂载实际镜像层。因此 Manager 与 Runtime 节点分别需要访问镜像仓库。私有仓库凭据通过 Helm 引用现有 Docker Registry Secret，Manager 使用它解析元数据，并把同一凭据同步到站点命名空间供 Runtime Pod 拉取。</p>
-<p>生产环境的 Gateway 建议至少运行两个副本。控制器使用软反亲和性优先分散到不同节点，因此单节点测试集群仍可运行，多节点集群则能降低节点故障影响；PDB 保护计划内驱逐，实际容量仍需要集群为至少一个替代 Pod 保留资源。Image Mirror 和 Build Cache 各自使用单副本 Recreate 策略更新，并分别维护自己的容量、写入租约、清理任务和就绪状态。任一缓存暂时不可用时，另一类缓存继续独立工作；Runtime 也可以在原授权范围内回源，缓存中断不影响 Codespace 的持久数据。</p>
-<p>标签模式在创建 Pod 时检查最新镜像。更新部署版本后，Manager 和 Gateway 滚动更新，Image Mirror 和 Build Cache 按 Recreate 策略先停后启；用户 Runtime 保持运行，直到普通生命周期操作需要创建新的 Pod。摘要模式始终引用同一内容，适合生产和故障复现。这样既能让开发集群及时取得更新，也不会为了刷新标签而中断用户会话。</p>
-<p>镜像缓存和构建缓存按需分别部署，每个组件需要一个独立的 ReadWriteOnce PVC 或 S3 存储位置。选择存储驱动后，组件在整个生命周期内沿用该驱动。文件系统的卷容量应覆盖缓存上限和预留空间。工作区恢复使用 Runtime 自己的 PVC。</p>
-<p>每个缓存组件通过同名 ClusterIP Service 提供 <code>443/https</code>，转发到容器的 <code>8443</code> 端口。Manager 为 Service DNS 名称签发内部证书，Runtime 使用安装时的内部根证书验证连接。站点的候选选择和访问权限见<a href="codespace/runtime-platform.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E6%9E%84%E5%BB%BA%E7%BC%93%E5%AD%98">镜像缓存与构建缓存</a>。</p>
-<p>每个站点使用独立命名空间和 NetworkPolicy；用户流量统一进入 Gateway，再由 Gateway 连接 Agent。外部 DNS 与 TLS 由 Ingress、cert-manager 或集群运维维护，SSH 可以通过 Manager 创建的独立 LoadBalancer Service 发布。外部入口证书与 Image Mirror、Build Cache 的内部 HTTPS 证书服务于不同网络边界，分别由入口设施和 Manager 内部 CA 维护。</p>
-<p>站点分别配置公网出站、同站点互通和显式目标放行，后者支持 CIDR、TCP/UDP 协议以及端口范围或全部端口。出站规则需要覆盖 Gitea 实际返回的克隆地址及开发依赖；Manager 能访问 Gitea 并不代表 Runtime 的出站路径已经放行。域名目标按实际解析地址配置，使用公共地址的组织内网需要加入内部 CIDR。网络边界见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>，配置步骤与 CNI 要求见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md#configure-network-access">Helm 网络指南</a>。</p>
-<p>内网部署可以分别为环境模板、Image Mirror 和 Build Cache 设置 HTTP、HTTPS 或 SOCKS5 出站代理。环境模板适用于该模板创建的 Runtime、Docker 构建和 Dev Container；两类缓存组件的代理均可用于访问配置的对象存储，Image Mirror 还用它访问 OCI 上游。环境模板代理使用字面 IP 时，管理 API 在保存时核对引用站点的公网出站或显式 TCP 规则是否覆盖目标；代理使用域名时，管理员需要按集群 DNS 的实际解析范围验证放行。代理执行 TLS 检查时填写其 CA 证书，Manager 通过固定的只读文件挂载向对应工作负载提供该证书，避免额外的文件路径环境配置。</p>
-<p>Gitea 使用公共 CA 时站点配置留空 CA Bundle。使用内部 CA 时，管理员把 PEM 证书链保存到对应站点；Manager 在系统信任库上追加它，并在保存前验证实际 Manager RPC。Agent 在每次 Runtime 操作开始时把系统 CA、Manager 内部根证书、站点 CA 和代理 CA 合并为完整信任包，供 Docker 及构建认证客户端、Git、HTTPS 和 OCI Feature 下载使用。主 Dev Container 镜像预装 ca-certificates，Agent 在启动前将平台 CA 追加到该镜像自身的系统证书包，以保留镜像内的公共和企业证书。Dockerfile 的 <code>RUN</code> 和 Feature 安装脚本在构建镜像内执行，使用该镜像自身的证书配置，具体见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>。双向 TLS 的组件身份证书、私钥和根集合仍从独立身份 Secret 加载，出站信任包只包含公开证书；浏览器入口证书继续由外部入口维护。</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="部署要求"><a class="header" href="#部署要求">部署要求</a></h1>
+<p>本文说明哪些条件需要在目标集群验证，以及这些条件为什么影响工作区。具体版本、安装命令和配置值见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md">Helm 指南</a>。</p>
+<h2 id="kubernetes-基础能力"><a class="header" href="#kubernetes-基础能力">Kubernetes 基础能力</a></h2>
+<p>一套 Manager 管理一个 Kubernetes 集群。集群需要支持自定义资源、Lease、PVC、Service 和 NetworkPolicy，网络插件要能实际执行策略。Web IDE 的程序交付依赖容器运行时支持 <code>image</code> 卷和 <code>subPath</code> 挂载。Kata 和 Sysbox 还需要对应的 RuntimeClass。</p>
+<p>Helm 安装管理服务、内部服务、访问权限和资源定义。管理员通过集群内服务或端口转发完成首次配置，按需创建 Gateway、Image Mirror 和 Build Cache。组件数量和域名取决于站点需求，由 Manager 根据配置部署。</p>
+<p>Manager 多副本通过 Lease 选举。健康副本可保持 Ready，管理服务和内部 RPC 只向当前 Leader 发送请求。Gitea 运行多个进程时也需要共享 <code>[cache]</code> 和 <code>[global_lock]</code> 后端，确保不同进程看到一致的运行入口，并能协调同一实例的写入。</p>
 <h3 id="实现验收点-94"><a class="header" href="#实现验收点-94">实现验收点</a></h3>
 <ul>
-<li>Manager 与其创建的工作负载使用同一平台镜像引用。</li>
-<li>Helm Chart 版本、Chart 摘要和核心平台镜像摘要可以在对应 GitHub Actions 运行摘要中找到；Web IDE 提供方按自身发布记录审计版本和摘要。</li>
-<li>Runtime 节点可以拉取并挂载模板选择的提供方镜像；私有仓库凭据同时适用于核心 Runtime 镜像与 Web IDE 镜像卷。</li>
-<li>Manager 能使用同一私有仓库凭据解析 Web IDE 镜像元数据，模板保留所选标签或显式摘要。</li>
-<li>标签模式的新建工作负载获取当前镜像，摘要模式的工作负载保持内容固定。</li>
-<li>私有仓库凭据只投递给需要它的工作负载。</li>
-<li>Runtime 无法访问其他站点的 Runtime 网络。</li>
-<li>公网出站、同站点互通和指定 CIDR 的 TCP/UDP 端口规则分别按站点配置执行，Gateway 与平台必要连接保持可用。</li>
-<li>站点运行出站网络覆盖实际的 Gitea HTTP 或 SSH 克隆目标；未覆盖时克隆错误能够指出协议与目标主机。</li>
-<li>环境模板代理覆盖 Runtime、内层 Docker、构建和 Dev Container；两类缓存组件的代理覆盖 S3 访问，Image Mirror 还通过代理访问 OCI 上游；三者的集群内部地址保持直连。</li>
-<li>环境模板代理的目标已被所有引用站点的公网出站或显式 TCP 规则覆盖；域名代理的实际解析范围已由部署验收确认。</li>
-<li>使用代理 CA 时，唯一完整信任包同时包含系统公共 CA、Manager 内部 CA、站点 CA 和代理 CA，并在 Docker 第一次拉取前生成。</li>
-<li>HTTP、WebSocket、SSH 和 SFTP 用户流量均经过 Gateway。</li>
-<li>Image Mirror 清空后可以在原授权范围内回源；Build Cache 清空后回到本地构建。</li>
-<li>文件系统和 S3 缓存使用同一授权流程；更换存储后端时通过站点选择新组件，原组件的存储独立保留。</li>
-<li>Image Mirror 与 Build Cache 各自固定提供集群内 <code>443/https</code>，Runtime Docker 和 BuildKit 使用内部根证书完成验证。</li>
-<li>Registry 校验 Manager 签发的短期凭据。构建缓存按站点 UID 和用户 ID 隔离，公共镜像按上游允许列表提供只读访问。</li>
-<li>多副本 Gateway 优先分散到不同节点，并在计划内驱逐时由 PDB 保留可用入口。</li>
-<li>Image Mirror 与 Build Cache 各自以单副本 Recreate 方式更新；一类缓存维护或停用时不影响另一类缓存，Runtime 可以按原授权回源。</li>
-<li>公共 CA 和自定义 CA 的 Gitea 都能完成注册、仓库克隆、镜像拉取、Feature 下载与容器内访问；更新 Bundle 后恢复环境使用新证书。</li>
+<li>集群可以创建 <code>GiteaSite</code>、<code>EnvironmentTemplate</code>、<code>CodespaceComponent</code> 和 <code>Codespace</code>，Manager 有权管理所需工作负载、卷和租约。</li>
+<li>默认管理入口可通过端口转发访问；切换 Leader 后管理请求和内部 RPC 由新 Leader 处理。</li>
+<li>多进程 Gitea 可以跨进程读取同一份有效运行信息，日志追加及凭据申请按实例协调。</li>
 </ul>
-<h2 id="身份容量与恢复"><a class="header" href="#身份容量与恢复">身份、容量与恢复</a></h2>
-<p>Manager 维护安装级内部 CA，并为 Manager、Agent、Gateway、Image Mirror 和 Build Cache 签发短期组件身份证书。根 CA 代表当前管理命名空间的稳定信任边界，签发 CA 定期轮换，工作负载证书绑定站点、Codespace、Pod 或组件的 Kubernetes UID。内部控制连接同时验证统一信任链、证书用途和 URI 身份，使同名重建的资源不能沿用旧证书。</p>
-<p>同一内部 CA 也为 Image Mirror 和 Build Cache Service 分别签发独立的 HTTPS 证书。服务证书只包含当前 Service DNS 名称与服务端用途，组件身份证书只包含应用 URI 与所需客户端或服务端用途。两类证书分别保存在 <code>&lt;component&gt;-registry-tls</code> 和 <code>&lt;component&gt;-identity</code> Secret 中，因此提供 Registry HTTPS 的私钥不能用于调用 Manager API，也不能在两个缓存组件之间复用。内部根证书作为公开信任材料进入 Runtime 和 Dev Container；签发私钥始终留在 Manager 管理的 CA Secret 中。</p>
-<p>根 CA 有效期为 10 年，用于保持安装恢复所需的信任边界；签发 CA 有效期为 1 年并提前 30 天轮换，用于减少长期在线私钥的暴露范围；工作负载证书有效期为 24 小时并提前 8 小时轮换，使短期控制面故障仍有恢复窗口。轮换只更新 Secret 或 Manager 内存中的证书，Pod 模板不包含证书内容摘要，因此普通轮换不会重建正在运行的工作负载。</p>
-<p>Agent、Gateway、Image Mirror 和 Build Cache 对 Secret 投影的证书使用一分钟内存缓存。构造 TLS 客户端或服务端时先完成首次校验，后续新握手每分钟最多重新读取一次证书文件；刷新失败时，仍在有效期内的上一份完整快照继续服务，过期证书不会继续用于新握手。Secret 投影更新后，新握手使用刷新的快照。已建立的 Gateway、Image Mirror 和 Build Cache 控制连接在检测到身份或信任根变化后<a href="codespace/rpc-spec.html#%E7%BB%84%E4%BB%B6%E4%B8%8E-agent">重新认证</a>。Manager 的服务器证书直接保存在内存中，轮换后立即供新连接使用。</p>
-<p>内部 CA 保存在管理命名空间的 Kubernetes Secret 中。Manager 首次启动时通过 Kubernetes API 原子创建，多个副本读取同一份结果；随后 Manager 使用内存服务器证书启动内部双向 TLS 接口。CA Secret 缺失但已经存在受管资源时，Manager 要求从备份恢复，而不是生成新的信任根。生产集群需要为 Secret 启用静态数据加密，并把内部 CA、管理员令牌、各 Gitea 站点的 Manager 运行密钥、Gateway SSH 主机密钥、对象存储凭据和镜像凭据纳入备份与轮换。Gitea 范围注册令牌保存在 Gitea 数据库，不属于 Kubernetes 备份。</p>
-<p>证书 URI 使用同一信任域并直接表达资源身份：Manager 使用 <code>spiffe://codespace/manager/&lt;management-namespace-uid&gt;</code>，Agent 使用 <code>spiffe://codespace/agent/&lt;site-uid&gt;/&lt;codespace-uid&gt;/&lt;pod-uid&gt;</code>，Gateway、Image Mirror 和 Build Cache 分别使用 <code>spiffe://codespace/gateway/&lt;component-uid&gt;</code>、<code>spiffe://codespace/image-mirror/&lt;component-uid&gt;</code> 与 <code>spiffe://codespace/build-cache/&lt;component-uid&gt;</code>。管理命名空间、站点、Codespace、Pod 或组件同名重建后会获得新的 Kubernetes UID，因此旧证书不能代表新资源。URI 的构造和解析由同一个身份模块完成，使签发方、Manager、Agent 和三个组件角色使用完全相同的路径结构。</p>
-<p>浏览器入口支持 HTTP 和 HTTPS，生产环境应通过集群入口提供 HTTPS。Ingress 引用的 TLS Secret 可以由 cert-manager、云平台证书控制器或集群管理员维护；它不参与内部组件身份。SSH 使用独立的 Gateway 主机密钥。</p>
-<p>环境模板定义单个 Runtime 的 CPU 和内存请求，并可以按集群策略增加资源上限。较小但真实的请求值让调度器保留基本容量，同时允许未设置上限的开发环境使用节点空闲资源。Gitea 站点可以启用总配额；关闭时不创建站点 <code>ResourceQuota</code>，容量接纳交给 Kubernetes 调度器和集群已有策略。Manager 在启用配额时统计实际资源和正在创建的任务。备份覆盖 Gitea 数据库和日志、Kubernetes 管理资源、Codespace PVC 以及恢复所需的 Secret。</p>
-<p>升级先更新 CRD，再更新平台组件。摘要模式的新环境使用新摘要，已有环境继续使用创建时保存的摘要，因此镜像仓库需要保留仍被引用的版本。标签模式更新控制面和平台组件；已有 Runtime 保持运行，在后续重建时获取标签当前指向的镜像。</p>
+<h2 id="隔离存储与设备"><a class="header" href="#隔离存储与设备">隔离、存储与设备</a></h2>
+<p>在每个拟使用的节点池上一起验证运行时、StorageClass 和嵌套 Docker。外层 Pod 启动只能证明调度和容器创建成功，不能证明内部容器具备所需的挂载、网络及设备权限。</p>
+<div class="table-wrapper"><table><thead><tr><th>运行方式</th><th>节点与存储条件</th><th>重点核对</th></tr></thead><tbody>
+<tr><td>Kata</td><td>可用的硬件或嵌套虚拟化，支持原始块卷的存储类</td><td>来宾能够检查并挂载原卷。运行时处理器设置 <code>privileged_without_host_devices=true</code>，将来宾内特权与宿主设备授权分开。</td></tr>
+<tr><td>Sysbox</td><td>支持 Sysbox 的内核、运行时、存储驱动和文件系统卷</td><td>用户映射、嵌套 Docker 与工作区文件权限在恢复后仍可用。</td></tr>
+<tr><td>Native</td><td>默认 CRI 和文件系统卷；按需安装 Device Plugin</td><td>使用可信工作负载，核对实际分配的设备、额外节点路径及普通用户权限。</td></tr>
+</tbody></table>
+</div>
+<p>Kata 和 Sysbox 通过 RuntimeClass 的 <code>codespace.gitea.dev/isolation</code> 标签分别声明 <code>kata</code> 或 <code>sysbox</code>。Native 由 Kubernetes 分配扩展资源，模板通过 CDI 或手动映射传给主容器。设备选择与节点路径权限见 <a href="codespace/runtime-platform.html#native-%E8%AE%BE%E5%A4%87%E4%B8%8E-cdi">Native 设备与 CDI</a>。</p>
+<p>三种模式都需要 TUN/TAP 和网络命名空间。Kata 使用来宾内核提供的设备，Sysbox 和 Native 从节点挂载 <code>/dev/net/tun</code>。接口由管理员创建并分配后，还要以实际开发用户验证接入权限。详见<a href="codespace/runtime-platform.html#%E5%AE%B9%E5%99%A8%E7%BD%91%E7%BB%9C%E5%AE%9E%E9%AA%8C">容器网络实验</a>。</p>
 <h3 id="实现验收点-95"><a class="header" href="#实现验收点-95">实现验收点</a></h3>
 <ul>
-<li>平台身份密钥、对象存储凭据、镜像凭据和其他长期平台凭据只保存在对应 Kubernetes Secret 或 Gitea 加密字段中，CR、标签和普通日志只保存非敏感引用。代理认证信息按标准 URL 用户信息保存在模板和运行快照中，属于管理员可见的运行配置；普通日志仍不得输出其中的用户名或密码。</li>
-<li>Manager 首次启动后生成唯一的安装级内部 CA，多副本不会产生不同信任根。</li>
-<li>平台证书包含证书、私钥和 CA 信任链，并绑定当前 Kubernetes UID 和正确的客户端或服务器用途。</li>
-<li>Image Mirror 和 Build Cache 的服务证书只包含各自 Service DNS 名称，组件身份与 Registry HTTPS 使用独立 Secret。</li>
-<li>Manager、Agent、Gateway、Image Mirror 和 Build Cache 对同一张证书 URI 得到一致的角色与资源 UID，额外或缺失的路径段不能通过身份校验。</li>
-<li>签发 CA 和工作负载证书轮换时不需要重新安装 Helm Chart，也不需要重启正常运行的工作负载。</li>
-<li>文件证书源一分钟内不会重复读取 Secret 投影文件；投影内容损坏时保留仍有效的完整快照，证书过期后新握手失败。</li>
-<li>Runtime 和 Dev Container 使用只含公开证书的平台信任包，内部 CA 私钥只存在于管理命名空间的 CA Secret。</li>
-<li>未安装 cert-manager 的集群可以运行完整内部控制面；启用公开 HTTPS 时只需提供入口引用的 TLS Secret。</li>
-<li>内部 CA 丢失或损坏时不会被静默替换，恢复原 Secret 后组件能够重新连接。</li>
-<li>凭据轮换后旧身份和旧会话按有效期失效。</li>
-<li>启用的站点配额包含运行中和正在创建的 Runtime；关闭配额的站点不依赖 <code>ResourceQuota</code> 完成调度。</li>
-<li>环境模板始终提供 CPU 和内存请求；资源上限关闭时生成的 Runtime Pod 不包含 CPU 和内存 limit。</li>
-<li>恢复后通过 Site UID 和数字 Codespace ID 重新关联 CR、PVC 与 Gitea 记录，并核对实际资源 UID。</li>
+<li>管理页面能选择与目标节点匹配的运行方式和存储类；依赖变化后模板状态能反映缺失的资源。</li>
+<li>每种启用的模式均能启动内部 Docker，停止并恢复后仍可读取原卷中的文件。</li>
+<li>启用设备的模板能够由远程用户访问获分配的设备，附加节点路径与管理员授权一致。</li>
+<li>普通用户可以接入已分配的 TAP 接口；端口转发能够分别访问主容器和 Compose 辅助服务的回环地址。</li>
 </ul>
-<h2 id="上线验收"><a class="header" href="#上线验收">上线验收</a></h2>
-<p>CI 验证发布产物，目标集群仍需验证自身的运行时、存储和网络配置。测试分层与发布要求见<a href="codespace/implementation.html">实施与测试</a>，专用测试节点的准备和执行命令见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>。正式启用前应在目标集群完成：</p>
-<ol>
-<li>两个站点分别完成创建和删除，验证资源与网络隔离；</li>
-<li>每种启用的 RuntimeClass 完成 create、stop、resume 和 delete；</li>
-<li>验证 Web IDE、PTY、SSH、SFTP、HTTP Endpoint 与 SSH 本地和远程端口转发；</li>
-<li>替换 Runtime Pod，验证旧访问失效和 PVC 数据恢复；</li>
-<li>切换 Manager Leader，验证操作保持唯一执行；</li>
-<li>分别清空 Image Mirror 和 Build Cache，验证 Image Mirror 在授权范围内回源、Build Cache 回到本地构建；</li>
-<li>审计 RBAC、NetworkPolicy、Secret 和测试资源清理结果。</li>
-</ol>
+<h2 id="镜像缓存与网络"><a class="header" href="#镜像缓存与网络">镜像、缓存与网络</a></h2>
+<p>Manager、Gateway、两类缓存和 Runtime 共用平台镜像。新实例保存创建时的平台镜像引用，已运行的工作区不随控制面升级而重启。Web IDE 的 Provider 镜像独立选择。Manager 需要读取其 OCI 元数据，节点需要拉取并挂载程序层，因此私有仓库的连通性和拉取凭据要在两处分别验证。标签可在新建 Pod 时解析到新内容，摘要用于固定内容。</p>
+<p>Image Mirror 和 Build Cache 独立部署，分别使用自己的存储位置、写入租约和维护许可。文件系统后端为每个组件准备独立 PVC，容量应覆盖缓存上限和预留空间；使用 S3 时为各组件分配独立的存储范围。组件使用单副本替换更新，维护其中一个时另一个仍可用。工作区需要直接拉取依赖时，仍须具备原仓库的访问权限。缓存的启用范围见<a href="codespace/runtime-platform.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E6%9E%84%E5%BB%BA%E7%BC%93%E5%AD%98">镜像缓存与构建缓存</a>。</p>
+<p>浏览器与 SSH 流量经 Gateway 进入工作区。使用 Ingress 发布 HTTP 时需准备对应控制器、域名解析和入口证书；SSH 可单独通过 LoadBalancer 或外部负载均衡发布。多副本 Gateway 可分散到不同节点，计划维护前需确认仍有可用副本和替代 Pod 的容量。</p>
+<p>站点独立设置公网出站、同站点互通和指定网段的 TCP/UDP 端口规则。出站规则要覆盖实际克隆地址和依赖来源，Manager 能访问 Gitea 并不代表 Runtime 也能访问。网络策略按 IP 执行，域名目标要核对集群 DNS 的实际解析范围。使用公共地址的组织内网应列入站点内部网段。</p>
+<p>环境模板的代理供 Runtime、内部 Docker、构建和开发容器使用；两种缓存的出站代理分别配置。站点和代理 CA 追加到原有系统信任库。构建过程中 Dockerfile 的 <code>RUN</code> 和 Feature 安装脚本使用构建镜像自己的证书配置，运行时追加的证书不能替代构建阶段的信任。详见<a href="codespace/runtime-platform.html#%E5%87%BA%E7%AB%99%E7%BD%91%E7%BB%9C%E4%B8%8E%E8%AF%81%E4%B9%A6">出站网络与证书</a>。</p>
 <h3 id="实现验收点-96"><a class="header" href="#实现验收点-96">实现验收点</a></h3>
 <ul>
-<li>验收记录包含组件版本、RuntimeClass、StorageClass、镜像摘要和结果。</li>
-<li>失败能够从页面与日志定位到具体阶段。</li>
-<li>正常停止先记录已终止 Pod 身份再释放 writer finalizer；Pod 已缺失时环境自动收敛并保留 PVC。</li>
-<li>验收结束后没有孤立的 CR、PVC、Pod、凭据或路由。</li>
+<li>Manager 能解析选中的 Provider，节点能拉取平台镜像并挂载 Provider，远程用户能执行其程序。</li>
+<li>跨站点直接访问受到隔离；公网、同站点和指定网段规则分别验证，Gateway、DNS 和平台必要连接保持可用。</li>
+<li>Runtime 能按选择的协议克隆仓库，访问公共和内部证书签发的目标；使用代理时分别验证构建、运行和缓存组件的出站路径。</li>
+<li>任一缓存停用或维护时，另一类缓存能独立服务；在上游可达的条件下，未命中缓存仍能完成拉取和构建。</li>
 </ul>
-<div style="break-before: page; page-break-before: always;"></div><h1 id="实施与测试"><a class="header" href="#实施与测试">实施与测试</a></h1>
-<p>本文面向贡献者，说明代码归属、验证层次和完成标准。业务行为由其他设计章节定义。</p>
-<h2 id="仓库与代码边界"><a class="header" href="#仓库与代码边界">仓库与代码边界</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>仓库</th><th>职责</th></tr></thead><tbody>
-<tr><td><code>gitea</code></td><td>业务模型、权限、页面、Manager RPC 和后台任务</td></tr>
-<tr><td><code>codespace-proto-go</code></td><td>Gitea 与 Manager 的公共 Proto 和生成代码</td></tr>
-<tr><td><code>codespace</code></td><td>Manager、Gateway、Image Mirror、Build Cache、Agent、内部 Proto、Dev Container、管理 API 与 Vue 前端</td></tr>
-</tbody></table>
-</div>
-<p>公共协议先在 Proto 仓库修改、生成、测试并发布，再更新两个实现仓库的远程依赖。Codespace 内部协议随实现一起生成和测试，并从固定的公共协议依赖读取共享业务类型。Gitea 的业务规则放在 model/service，router 负责请求与响应；Codespace 按控制面、Runtime、Gateway、Image Mirror、Build Cache、Dev Container 和管理界面组织。</p>
-<p>逻辑优先留在拥有该行为的领域。只有多个流程共享同一不变量时才提取接口或公共包，以免单次调用的小函数和空抽象分散主要流程。</p>
-<p>进程入口只依赖对应领域包的启动接口，路由表、会话、认证缓存和后端适配等协作对象留在所属包内。这样命令层只负责参数、信号和进程生命周期，领域实现可以在不扩大跨包依赖的情况下调整。Gateway 因此只向命令层提供运行入口，HTTP、SSH、Agent 和 Manager 之间的内部协作由 Gateway 包完整拥有。</p>
+<h2 id="身份容量与恢复"><a class="header" href="#身份容量与恢复">身份、容量与恢复</a></h2>
+<p>平台内部双向 TLS、缓存 Registry 的 HTTPS、外部浏览器 HTTPS 和 SSH 主机密钥分别证明不同身份。内部组件证书绑定 Kubernetes UID，Registry 服务证书按各自的 Service DNS 名称验证。外部入口的 TLS Secret 可以由管理员或证书控制器维护，独立于平台内部 CA。</p>
+<p>Manager 在管理命名空间首次建立内部 CA，各副本共用同一信任根。签发证书与工作负载证书在到期前轮换。已有受管资源时如果 CA 丢失，应从备份恢复原 Secret，否则已有身份将无法重新认证。保护 Kubernetes Secret 的存储与备份，同时限制读取含认证信息的代理配置，详见<a href="codespace/data-model.html#%E5%B9%B3%E5%8F%B0%E6%95%B0%E6%8D%AE">平台数据</a>。</p>
+<p>环境模板声明单个 Runtime 的 CPU 和内存请求，并按需设置上限。站点可以另设总配额，限制并行环境和存储用量。容量规划还要包含正在创建的环境、持久卷和组件维护所需的空间。</p>
+<p>升级时先更新 CRD，再更新平台组件。保留仍被实例引用的镜像摘要。备份范围包括 Gitea 数据库及日志、集群管理资源和身份 Secret、站点工作区资源与 PVC。恢复时核对 UID 和存储归属，单独恢复同名资源不能重建原有身份关系。</p>
 <h3 id="实现验收点-97"><a class="header" href="#实现验收点-97">实现验收点</a></h3>
 <ul>
-<li>每项功能有唯一仓库和领域归属。</li>
-<li>Router/Handler 不重复实现状态机、权限或事务。</li>
-<li>公共与内部 Proto 均可重复生成，Gitea 与 Codespace 使用已发布的公共模块。</li>
-<li>Gitea 只依赖公共业务协议；Agent、Gateway、Image Mirror 与 Build Cache 的内部协议由 Codespace 项目维护。</li>
-<li>接口对应真实替换边界，较长流程按稳定业务阶段组织。</li>
-<li>命令层不构造领域内部协作对象；Gateway 的跨包入口只有完整运行流程。</li>
+<li>多副本共用安装级信任根；证书轮换后新连接能认证当前资源，同名替换的资源不能沿用旧身份。</li>
+<li>两类缓存的 HTTPS 证书和组件身份分别验证；外部 TLS 证书更新不改变内部信任根。</li>
+<li>站点配额覆盖已使用和正在申请的容量，关闭平台配额时由集群现有策略与调度器决定是否接纳。</li>
+<li>恢复演练能按站点 UID、实例 ID 及资源 UID 核对运行资源、卷和 Gitea 记录。</li>
 </ul>
-<h2 id="镜像构建与发布"><a class="header" href="#镜像构建与发布">镜像构建与发布</a></h2>
-<p>Codespace 仓库的工具版本由模块文件、Makefile 和<a href="https://github.com/ExplodingDragon/gitea-codespace/tree/main/.github/workflows">持续集成配置</a>统一声明。触发核心 CI 的拉取请求执行格式与静态检查、后端测试、管理界面测试、生成文件检查、镜像冒烟验证和真实 Kubernetes 测试。Provider 代码及其构建输入由对应独立工作流验证，共享输入触发相关工作流，使编辑器更新与平台发布保持各自的验证范围。</p>
-<p>平台二进制在 GitHub Runner 上交叉编译为 <code>linux/amd64</code>，随后作为任务产物交给镜像验证或发布任务。Docker 构建只安装运行时依赖并复制该二进制，因此编译工具链不会进入核心镜像，验证与发布使用的也是同一份产物。官方 Web IDE 工程位于 <code>providers</code>，各自验证适配器与插件并独立构建发布；核心端到端测试使用可控制行为的伪提供方验证通用协议。采用仓库内独立发布单元的原因是官方实现可以与平台一起审计，同时编辑器依赖和更新频率不会扩大控制面镜像、核心构建链或核心发布范围。官方 Provider 列表、版本标签和构建步骤分别由 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/README.md">Provider 概览</a>与<a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md#maintain-the-official-providers">开发指南</a>维护。</p>
-<p>核心 CI 在 <code>main</code> 分支验证成功后发布平台镜像的 <code>main</code> 标签。Helm OCI 要求 Chart 标签与 Chart 的语义化版本一致，因此每次运行发布 <code>0.1.0-main.&lt;run-number&gt;</code> 形式的预发布版本，<code>appVersion</code> 记录 <code>main-&lt;commit-sha&gt;</code>。打包时 CI 把本次平台镜像摘要写入 Chart 的 <code>image.digest</code>，使每个 Chart 都对应经过验证的镜像内容。核心镜像与 Chart 产生不可变摘要和来源证明，核心镜像还包含软件物料清单。环境模板独立选择 Provider 镜像引用，因此 Chart 固定平台产物而不绑定编辑器发布周期。</p>
-<p>镜像选择和组件更新行为由<a href="codespace/deployment-requirements.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E7%BD%91%E7%BB%9C">部署设计</a>定义，安装和升级步骤以 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/charts/gitea-codespace/README.md">Helm 指南</a>为准。本节维护构建产物与发布记录的对应关系，使发布验证与部署操作各有明确入口。</p>
+<h2 id="上线验收"><a class="header" href="#上线验收">上线验收</a></h2>
+<p>CI 验证发布产物，目标集群还需要验证自己的域名、证书、网络、设备和存储。用专用测试工作区完成一次从创建到删除的操作，在中间执行停止、恢复和入口重连，才能发现只在卷重新挂载或连接切换后出现的问题。测试范围见<a href="codespace/implementation.html#%E7%9C%9F%E5%AE%9E%E7%8E%AF%E5%A2%83%E9%AA%8C%E8%AF%81">真实环境验证</a>。</p>
 <h3 id="实现验收点-98"><a class="header" href="#实现验收点-98">实现验收点</a></h3>
 <ul>
-<li>触发核心 CI 的拉取请求同时验证 Go、Vue、内部 Proto、CRD、Helm 和最终镜像内容；仅涉及 Provider 的修改进入对应的独立验证流程。</li>
-<li>核心 CI 的仓库内与外部拉取请求都验证 Kata、Sysbox、Native 三种运行方式，测试使用公开输入而非仓库 Secret；主分支平台发布等待三项验证成功。</li>
-<li>镜像构建阶段不编译 Go 或前端，验证与发布消费同一份 Runner 构建产物。</li>
-<li><code>main</code> 分支更新核心平台镜像的 <code>main</code> 标签，并发布唯一的 Helm 预发布版本。</li>
-<li>工作流摘要给出核心镜像摘要、Chart 版本和 Chart 摘要；核心发布任务不构建或发布真实 Web IDE。</li>
-<li>每个官方 Provider 验证自身及共享构建输入的改动，并在 <code>main</code> 上独立发布 linux/amd64、linux/arm64 镜像，标签与摘要对应已验证的同一多架构产物。</li>
-<li>端到端测试使用独立构建且不会发布的伪 Web IDE 镜像，覆盖 OCI 元数据、选项、HTTP、WebSocket、重启和恢复。</li>
-<li>源码 Chart 默认渲染 <code>main</code> 标签与 <code>Always</code>；发布的 OCI Chart 渲染本次镜像摘要与 <code>IfNotPresent</code>，固定 Chart 版本即可同时固定默认平台镜像。</li>
-<li>发布镜像包含源码提交、MIT 许可证、软件物料清单和来源证明，Chart 包含源码提交、许可证和来源证明。</li>
+<li>记录平台与 Provider 镜像、运行方式、存储类和验证结果；每种启用的运行方式均完成创建、停止、恢复和删除。</li>
+<li>按实际开放的能力验证 Web IDE、SSH、SFTP、HTTP 及端口转发；替换 Pod 后，旧目标失效且原工作区可读。</li>
+<li>多站点部署验证资源和网络隔离，多副本部署验证 Leader 切换后操作仍由一个执行方负责。</li>
+<li>结束后核对测试实例的 Pod、PVC、凭据和路由已清理，测试失败可从操作日志定位阶段。</li>
 </ul>
-<h2 id="实现职责与设计入口"><a class="header" href="#实现职责与设计入口">实现职责与设计入口</a></h2>
-<p>实现按以下职责分工。行为定义和验收点保留在对应设计章节，本章只说明代码归属与协作方式，使接口变化只需更新一处完整设计。</p>
-<div class="table-wrapper"><table><thead><tr><th>代码范围</th><th>实现职责</th><th>行为设计</th></tr></thead><tbody>
-<tr><td><code>internal/cluster</code> 管理 API、<code>web/src</code></td><td>按资源类型校验写入、集群资源发现、表单状态与本地化</td><td><a href="codespace/runtime-platform.html#%E7%AE%A1%E7%90%86%E4%BA%A4%E4%BA%92%E4%B8%8E%E7%AB%99%E7%82%B9%E6%8E%A5%E5%85%A5">管理交互与站点接入</a></td></tr>
-<tr><td><code>internal/cluster/api</code>、资源控制器</td><td>CRD、依赖校验、工作负载投影和独立 Status 更新</td><td><a href="codespace/data-model.html#%E5%B9%B3%E5%8F%B0%E6%95%B0%E6%8D%AE">平台数据</a>、<a href="codespace/runtime-platform.html#%E6%8E%A7%E5%88%B6%E9%9D%A2%E4%B8%8E%E8%B5%84%E6%BA%90">控制面与资源</a></td></tr>
-<tr><td><code>internal/cluster</code> 站点协调与操作处理</td><td>Gitea 客户端、操作许可、结果提交和恢复</td><td><a href="codespace/lifecycle.html">生命周期</a>、<a href="codespace/rpc-spec.html#gitea-%E6%8E%A7%E5%88%B6%E9%9D%A2">Manager RPC</a></td></tr>
-<tr><td><code>devcontainer</code>、<code>internal/devcontainerruntime</code>、<code>internal/agent</code></td><td>标准配置解析、平台镜像定制、容器生命周期和凭据投递</td><td><a href="codespace/runtime-platform.html#runtime-%E4%B8%8E%E6%8C%81%E4%B9%85%E6%95%B0%E6%8D%AE">Runtime 与持久数据</a></td></tr>
-<tr><td><code>internal/webide</code>、<code>internal/cluster/web_ide.go</code>、<code>providers</code></td><td>通用提供方协议、OCI 解析和独立编辑器适配</td><td><a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md">Provider 开发指南</a></td></tr>
-<tr><td><code>internal/gateway</code>、<code>internal/agent</code>、<code>internal/runtimecmd</code></td><td>路由与连接复用、Docker exec、访问流传输</td><td><a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>、<a href="codespace/rpc-spec.html#%E7%BB%84%E4%BB%B6%E4%B8%8E-agent">内部 RPC</a></td></tr>
-<tr><td><code>internal/component</code>、<code>internal/cluster</code> 组件服务</td><td>Gateway、Image Mirror 和 Build Cache 的控制连接、身份验证、配置下发与许可续期</td><td><a href="codespace/rpc-spec.html#%E7%BB%84%E4%BB%B6%E4%B8%8E-agent">组件与 Agent</a></td></tr>
-<tr><td><code>internal/cache</code>、<code>internal/cluster</code> 缓存管理</td><td>Registry 本地授权与存储维护、Manager 写入租约和清理许可</td><td><a href="codespace/runtime-platform.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E6%9E%84%E5%BB%BA%E7%BC%93%E5%AD%98">镜像缓存与构建缓存</a></td></tr>
-<tr><td><code>internal/agent</code>、<code>internal/cgroup</code>、<code>internal/cluster</code> 资源采集</td><td>Agent 探测、Kubernetes 采样、来源选择与完整快照上报</td><td><a href="codespace/runtime-platform.html#%E8%BF%90%E8%A1%8C%E8%B5%84%E6%BA%90%E7%BB%9F%E8%AE%A1">运行资源统计</a></td></tr>
-<tr><td><code>internal/logbuffer</code>、<code>internal/runtimeevent</code>、Agent 输出与 Manager 诊断</td><td>共用脱敏与有界日志缓冲，操作输出和限流事件统一上传</td><td><a href="codespace/rpc-spec.html#%E6%93%8D%E4%BD%9C%E6%97%A5%E5%BF%97">操作日志</a></td></tr>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="实施与测试"><a class="header" href="#实施与测试">实施与测试</a></h1>
+<h2 id="仓库与代码边界"><a class="header" href="#仓库与代码边界">仓库与代码边界</a></h2>
+<p>Codespace 的 Gitea 集成、运行平台和公共协议分别发布。先确定行为属于哪一方，可以避免在多个仓库重复实现权限判断，或为了平台内部调整而修改 Gitea 的公共接口。</p>
+<div class="table-wrapper"><table><thead><tr><th>仓库</th><th>修改入口</th><th>设计依据</th></tr></thead><tbody>
+<tr><td><code>gitea</code> 的 <code>feat-remote-dev</code></td><td><code>models/codespace</code> 保存业务关系，<code>services/codespace</code> 处理授权和状态，Web 与 API 路由负责请求和响应</td><td><a href="codespace/gitea-server.html">Gitea 服务端</a>、<a href="codespace/lifecycle.html">生命周期</a></td></tr>
+<tr><td><code>codespace-proto-go</code></td><td><code>proto/codespace/v1</code> 定义 Gitea 与 Manager 的公共消息和服务</td><td><a href="codespace/rpc-spec.html#managerservice">ManagerService</a></td></tr>
+<tr><td><code>codespace</code></td><td><code>internal/cluster</code> 管理站点和工作负载，<code>web</code> 提供管理界面</td><td><a href="codespace/data-model.html#%E5%B9%B3%E5%8F%B0%E6%95%B0%E6%8D%AE">平台数据</a>、<a href="codespace/runtime-platform.html#%E6%8E%A7%E5%88%B6%E9%9D%A2%E4%B8%8E%E8%B5%84%E6%BA%90">控制面与资源</a></td></tr>
+<tr><td><code>codespace</code></td><td><code>internal/agent</code>、<code>devcontainer</code> 和 <code>internal/devcontainerruntime</code> 负责运行环境与容器生命周期</td><td><a href="codespace/runtime-platform.html#runtime-%E4%B8%8E%E6%8C%81%E4%B9%85%E6%95%B0%E6%8D%AE">Runtime 与持久数据</a></td></tr>
+<tr><td><code>codespace</code></td><td><code>internal/gateway</code> 和 <code>internal/cache</code> 分别处理访问连接和缓存服务，<code>internal/rpc</code> 定义组件间通信</td><td><a href="codespace/runtime-platform.html#gateway-%E4%B8%8E%E8%AE%BF%E9%97%AE">Gateway 与访问</a>、<a href="codespace/runtime-platform.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E6%9E%84%E5%BB%BA%E7%BC%93%E5%AD%98">缓存</a>、<a href="codespace/rpc-spec.html#componentservice">内部协议</a></td></tr>
+<tr><td><code>codespace</code></td><td><code>internal/webide</code> 定义通用能力，<code>providers</code> 维护各提供方适配</td><td><a href="codespace/runtime-platform.html#web-ide-%E4%BA%A4%E4%BB%98%E4%B8%8E%E5%90%AF%E5%8A%A8">Web IDE 交付与启动</a></td></tr>
 </tbody></table>
 </div>
+<p>公共协议变更先在协议仓库生成、验证和发布，再由两端引用同一已发布版本。组件内部协议随平台代码一起更新。Gitea 的 PR 分支用于评审上游改动，部署分支的合并历史和迁移顺序由<a href="codespace/../maintenance/self/">独立维护说明</a>记录。</p>
 <h3 id="实现验收点-99"><a class="header" href="#实现验收点-99">实现验收点</a></h3>
 <ul>
-<li>每个代码范围能从上表定位对应的行为设计和验收点。</li>
-<li>站点、模板和组件的专有字段、校验与错误处理位于对应管理 API。</li>
-<li>控制器、Agent 和站点协调器分别更新自己负责的运行事实，身份与并发规则按<a href="codespace/data-model.html#%E6%A0%87%E8%AF%86%E5%B9%B6%E5%8F%91%E4%B8%8E%E6%B8%85%E7%90%86">数据模型</a>验证。</li>
-<li>标准 Dev Container 解析和执行留在通用引擎，平台附加输入由 <code>internal/devcontainerruntime</code> 提供。</li>
-<li>Provider 专有配置和进程参数由提供方镜像解释，新增提供方通过公共协议接入。</li>
+<li>从公共协议源文件可以生成随模块发布的 Go 代码，Gitea 和 Manager 均能使用该模块构建。</li>
+<li>集群资源、Agent 任务和 Gateway 连接细节由运行平台处理，Gitea 只依赖公共业务接口。</li>
+<li>新 Provider 的专有选项由提供方解释，平台使用同一份交付和启动约定。</li>
 </ul>
-<h2 id="测试层次"><a class="header" href="#测试层次">测试层次</a></h2>
-<div class="table-wrapper"><table><thead><tr><th>层次</th><th>覆盖重点</th></tr></thead><tbody>
-<tr><td>单元测试</td><td>解析、权限交集、状态转换、幂等键和纯函数</td></tr>
-<tr><td>数据库测试</td><td>事务、条件更新、唯一约束和迁移</td></tr>
-<tr><td>组件集成测试</td><td>RPC 身份、操作领取、Agent 流、Gateway 授权和两类缓存维护</td></tr>
-<tr><td>Kubernetes 端到端测试</td><td>CR、PVC、Pod、Leader 切换、隔离运行时、设备、网络和恢复</td></tr>
-<tr><td>浏览器测试</td><td>创建确认、列表、详情、日志增量加载和管理界面</td></tr>
-<tr><td>Helm 测试</td><td>RBAC、身份、服务、网络策略以及标签和摘要镜像</td></tr>
-</tbody></table>
-</div>
-<p>测试选择能覆盖风险的最低层次，并通过生产入口验证用户可观察行为。Gitea 使用其 Makefile 和测试文档规定的入口；Codespace 的安装步骤、检查命令和生成入口由<a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/DEVELOPMENT.md">开发指南</a>维护。本地和 CI 使用相同入口与工具版本，使结果可以复现。</p>
-<p>Dev Container 测试使用规范配置验证解析、合并、执行顺序和恢复行为，Compose 测试使用实际加载模型确认目标容器与网络设置。测试断言最终行为而不是内部函数结构，使实现整理后仍能发现配置丢失、命令重放和错误路由。</p>
-<p>Web IDE 端到端验证使用独立的伪提供方镜像，覆盖镜像解析、配置传递、适配器执行、访问和持久化。伪提供方可控制进程退出并记录输入，因此核心测试可以验证完整协议，而不依赖真实编辑器的发布和外部下载。官方提供方在各自工作流中验证实际适配器与插件。</p>
+<h2 id="镜像构建与发布"><a class="header" href="#镜像构建与发布">镜像构建与发布</a></h2>
+<p>平台、Helm Chart 和 Provider 有不同的更新周期。核心工作流验证平台代码、生成文件、管理界面和最终镜像，并在测试集群运行生命周期场景。发布的 Chart 记录相应平台镜像的摘要，使部署方能选中经过验证的内容。</p>
+<p>Provider 按各自工作流验证和发布。核心端到端测试使用行为可控的测试 Provider，便于重复验证平台如何处理启动、访问和恢复；真实编辑器及桌面程序的适配由各提供方验证。构建输入与触发范围以<a href="https://github.com/ExplodingDragon/gitea-codespace/tree/main/.github/workflows">工作流</a>为准，提供方接入方式见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/providers/DEVELOPMENT.md">Provider 开发指南</a>。</p>
 <h3 id="实现验收点-100"><a class="header" href="#实现验收点-100">实现验收点</a></h3>
 <ul>
-<li>状态机覆盖成功、并发更新、过期身份和恢复路径，真实冲突下仍保留各流程负责的事实。</li>
-<li>Dev Container 测试覆盖标准配置的有效语义，创建、恢复和连接按相应生命周期执行，同一操作的重连与 Pod 替换保持确定结果。</li>
-<li>配置和资源测试覆盖保存、更新与依赖变化，实际生成的工作负载符合已确认配置。</li>
-<li>访问与缓存测试验证传输取消、授权、执行许可和维护边界，失败能够释放对应资源。</li>
-<li>权限测试覆盖对象 ID 篡改、跨用户、跨站点和凭据重放。</li>
-<li>前端测试在项目支持的浏览器中稳定，不依赖精确计时。</li>
-<li>本地和自动化使用相同的公开测试入口。</li>
-<li>普通测试独立于集群配置；完整端到端测试通过显式配置的统一入口运行，阶段失败会终止并保留诊断。</li>
-<li>Web IDE 端到端测试覆盖受支持选项类型、HTTP、WebSocket、进程重启和恢复持久化；官方提供方验证各自的真实配置与插件行为。</li>
+<li>从发布的 Chart 能定位本次验证的平台镜像，安装与升级行为符合<a href="codespace/deployment-requirements.html#%E9%95%9C%E5%83%8F%E7%BC%93%E5%AD%98%E4%B8%8E%E7%BD%91%E7%BB%9C">部署要求</a>。</li>
+<li>只修改某个 Provider 时，可以单独验证和发布它；修改共享构建输入时，受影响的工作流均参与验证。</li>
+<li>平台可用测试 Provider 验证通用行为，实际 Provider 的测试覆盖其特有的配置和启动流程。</li>
 </ul>
-<h2 id="真实环境验证"><a class="header" href="#真实环境验证">真实环境验证</a></h2>
-<p>站点、环境模板和组件都是集群级资源。端到端测试使用专用集群，由同一套 Manager 管理这些资源，避免多套控制面同时修改测试对象。测试进程模拟 Gitea 协议服务，Manager 通过公开协议访问它；Gitea 侧的业务适配由 Gitea 仓库验证。</p>
-<p>CI 为 Kata、Sysbox 和 Native 分别准备独立的 k3s 节点，按摘要导入同一份平台镜像。Kata 使用发行包自带的来宾内核。Docker 持久化测试复用 Agent 的启动流程和 PID 1 进程管理逻辑，确保容器、网络与卷恢复都在目标 Runtime Pod 中执行。节点准备、运行命令和故障排查见 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>。</p>
-<p>部分 Feature 需要下载外部软件包。外层测试为容器内命令结束、收集诊断和清理预留时间，便于区分下载超时与运行时退出。测试按本轮创建的对象和运行标识清理资源，站点命名空间由站点控制器根据归属关系回收。</p>
+<h2 id="测试层次"><a class="header" href="#测试层次">测试层次</a></h2>
+<p>选择能观察到问题的最小测试范围。比如校验授权范围可以用服务测试，验证 Git HTTP 与 Wiki 使用不同权限需要覆盖实际请求，而卷恢复必须经过真实的运行时和存储。这样既能定位失败，也能避免用静态文本断言代替行为验证。</p>
+<div class="table-wrapper"><table><thead><tr><th>要核对的行为</th><th>验证入口</th></tr></thead><tbody>
+<tr><td>Gitea 权限、数据库事务、页面和 API</td><td>按 Gitea 的 <code>docs/testing.md</code> 选择 Make 目标，涉及持久化时验证相应的数据库场景。</td></tr>
+<tr><td>公共消息和生成代码</td><td>在 <code>codespace-proto-go</code> 使用 <code>make build</code> 验证协议和生成文件。</td></tr>
+<tr><td>平台后端、管理界面、内部协议和部署清单</td><td>按<a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/DEVELOPMENT.md#validate">平台开发指南</a>运行对应检查及测试。</td></tr>
+<tr><td>实际运行时、网络与持久存储</td><td>在专用集群按 <a href="https://github.com/ExplodingDragon/gitea-codespace/blob/main/tests/e2e/README.md">E2E 指南</a>选择环境，验证创建、访问、停止、恢复和删除。</td></tr>
+</tbody></table>
+</div>
 <h3 id="实现验收点-101"><a class="header" href="#实现验收点-101">实现验收点</a></h3>
 <ul>
-<li>测试开始前检查集群 API、所选 RuntimeClass 或默认 CRI、StorageClass、镜像和凭据；Native 还检查测试设备资源与 CDI 定义。</li>
-<li>测试集群在执行期间由本轮测试安装的 Manager 控制面协调。</li>
-<li>每种隔离模式都能创建、停止、恢复和删除工作区。创建与恢复后均能通过 SSH 验证本地和远程端口转发。</li>
-<li>在主容器的临时网络命名空间内创建 TUN 和一对通过网桥、veth 连接的 TAP 接口。普通用户程序在两个方向收发并核对以太网帧，验证接口归属和设备权限。</li>
-<li>停用构建缓存时，镜像缓存仍持有有效写入租约。重新启用构建缓存并切换 Manager Leader 后，两个 Registry 分别以原身份续租。Gateway 通过自己的控制连接恢复路由和访问授权。</li>
-<li>Runtime Pod 内通过生产 Docker 启动和 PID 1 监督流程验证数据恢复，并执行 Dev Container 官方场景。</li>
-<li>Runtime 内的测试结果在场景结束时立即输出，失败信息保留到外层测试日志。</li>
-<li>诊断请求使用有限期限，保存可取得的 Pod 状态、日志及节点运行时证据，并继续清理测试资源。</li>
-<li>工作区创建时通过镜像缓存拉取 OCI Feature，向构建缓存发布成品镜像和 BuildKit 缓存。使用独立的 S3 兼容服务验证构建缓存的读写和清理。</li>
-<li>测试协议服务只实现端到端场景需要的 Gitea 行为，Manager 仍通过公开协议和真实网络连接访问它。</li>
-<li>测试结束后确认本轮站点、组件、模板和测试命名空间已删除。测试或清理失败时保留诊断文件，已存在的诊断目录保持原样。</li>
-<li>Kata 验证首次块卷初始化，以及替换 Pod 后检查并挂载原文件系统的数据恢复行为。</li>
-<li>Sysbox 验证隔离用户映射和文件系统 PVC；Native 使用本地 Device Plugin 验证 CDI 环境变量选择、设备节点选择和手动映射，覆盖普通用户设备读写、挂载、环境以及恢复后的分配和附加组变化。</li>
+<li>权限变更覆盖允许与拒绝的真实请求，生命周期变更覆盖操作重试、过期结果和恢复后的可见状态。</li>
+<li>验证记录区分已执行的检查和仍需依赖真实环境的场景，失败时能从诊断信息定位对应阶段。</li>
 </ul>
-<h2 id="完成标准"><a class="header" href="#完成标准">完成标准</a></h2>
-<p>一次变更完成时，设计、协议、实现、配置与测试需要描述同一当前行为。格式化、静态检查、适用测试和安全边界验证使用仓库公开入口执行；真实环境中未执行的部分在变更说明中记录原因与风险。</p>
+<h2 id="真实环境验证"><a class="header" href="#真实环境验证">真实环境验证</a></h2>
+<p>真实环境验证要结合部署方式：Kata 覆盖首次初始化和原块卷重新挂载，Sysbox 覆盖用户映射与文件系统卷，Native 覆盖设备分配与普通用户访问。跨组件改动应覆盖 Manager 切换、访问重新授权或缓存独立运行等受影响场景。目标集群的上线核对见<a href="codespace/deployment-requirements.html#%E4%B8%8A%E7%BA%BF%E9%AA%8C%E6%94%B6">上线验收</a>。</p>
+<p>平台端到端测试使用可控制的 Gitea 协议服务，验证实际 Manager、Gateway、Agent 和 Kubernetes 资源的协作。它与 Gitea 自身的集成测试互补，真实站点的登录、域名和证书仍需在部署环境中核对。</p>
 <h3 id="实现验收点-102"><a class="header" href="#实现验收点-102">实现验收点</a></h3>
 <ul>
-<li>审阅者可以从设计验收点定位对应代码和测试。</li>
-<li>配置示例、管理页面和部署清单随实现更新。</li>
-<li>工作树没有意外生成物，测试资源和临时凭据已经清理。</li>
-<li>变更说明列出已执行测试及尚未验证的真实环境场景。</li>
+<li>受测运行方式能完成创建、访问、停止、恢复和删除；恢复后原数据可读，访问指向新的运行目标。</li>
+<li>涉及组件切换的场景核对操作执行次数、连接授权和各组件许可，避免只检查 Pod 是否启动。</li>
+<li>测试结束时仅清理本轮创建的资源，失败时保留必要的诊断信息。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="gitea-self-分支维护"><a class="header" href="#gitea-self-分支维护">Gitea self 分支维护</a></h1>
 <h2 id="当前来源与交付范围"><a class="header" href="#当前来源与交付范围">当前来源与交付范围</a></h2>
