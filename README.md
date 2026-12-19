@@ -24,6 +24,10 @@
 
 `gitea`、`gitea-page`、`codespace` 和 `codespace-proto-go` 都是独立 Git 仓库，由本仓库以子模块记录对应版本。Gitea 和 Pages 分别构建，通过设计中的内部接口通信。
 
-## Pages 开发说明
+## 开发分支
 
-顶层仓库的 `main` 记录设计文档和各子仓库版本，`gitea/` 指向已验证的 `self` 提交。开发 Pages PR 时在 `gitea/` 选择 `feat-pages` 分支，`gitea-page/` 使用自己的 `main`。Pages 服务的模块路径为 `gitea.dev/page`。启动与检查命令见 [工程入口与验证](src/pages/implementation.md)，产品和协议行为见 [Pages 设计](src/pages/README.md)。
+顶层仓库的 `main` 记录设计文档和各子仓库版本，`gitea/` 指向已验证的 `self` 提交。
+
+开发 Codespace PR 时在 `gitea/` 选择 `feat-remote-dev` 分支。运行平台和公共协议分别由 `codespace/` 和 `codespace-proto-go/` 维护，职责与验证入口见[实施与测试](src/codespace/implementation.md)。
+
+开发 Pages PR 时在 `gitea/` 选择 `feat-pages` 分支，`gitea-page/` 使用自己的 `main`。Pages 服务的模块路径为 `gitea.dev/page`。启动与检查命令见 [工程入口与验证](src/pages/implementation.md)，产品和协议行为见 [Pages 设计](src/pages/README.md)。

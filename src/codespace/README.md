@@ -1,68 +1,56 @@
 # Gitea Codespace 总体设计
 
+Gitea Codespace 让用户从仓库的分支、标签、提交或合并请求创建远程开发环境。用户在 Gitea 确认代码来源和权限，通过 Web IDE 或 SSH 工作，停止后可以从原工作区恢复。
+
 ## 产品边界
 
-Gitea Codespace 为仓库、提交和合并请求提供可停止、恢复和删除的远程开发环境。用户选择运行环境与 Dev Container 配置，Gitea 完成权限确认并建立操作，Manager 再把操作收敛为 Kubernetes 资源和可访问的开发容器。
+[Gitea 服务端](gitea-server.md)决定谁可以创建、管理和访问环境。[运行平台](runtime-platform.md)负责选择运行资源、准备 Dev Container 和接入用户连接。仓库或命名模板中的 Dev Container 配置描述开发环境，管理员提供的环境模板决定它在哪里、以什么方式运行。两种模板解决不同问题：同一份项目配置可以使用不同的计算资源，Gitea 也无需管理 Kubernetes 对象。
 
-Gitea 是用户、仓库权限和业务状态的权威来源；Manager 是运行资源的控制面；Dev Container 描述仓库需要的开发环境。明确这三个边界，可以让 Gitea 在不了解 Kubernetes 的情况下完成授权，也让运行平台在不了解 Gitea 内部模型的情况下恢复资源。
+[生命周期](lifecycle.md)说明操作如何完成和重试，[数据模型](data-model.md)说明各方保存什么以及重启后如何恢复，[RPC 接口](rpc-spec.md)说明进程间如何交换这些信息。部署前先核对[部署要求](deployment-requirements.md)，开发和验证从[实施与测试](implementation.md)进入。
 
 ### 实现验收点
 
-- 分支、标签、提交和合并请求使用同一创建流程。
-- 仓库没有 Dev Container 配置时，用户可以选择可见的命名模板。
-- Gitea 页面、模型和 RPC 不包含 Kubernetes、RuntimeClass 或容器网络字段。
+- 不同代码入口使用同一确认流程，创建时锁定用户确认的提交。
+- 没有仓库配置时可选择可见的命名模板；运行环境由用户单独确认。
+- Gitea 根据 Manager 声明的环境标签提供选项，集群资源由平台管理。
 
 ## 系统边界
 
-| 组件               | 权威职责                                                      |
-| ------------------ | ------------------------------------------------------------- |
-| Gitea              | 用户授权、业务状态、操作、运行凭据、日志和访问判定            |
-| Manager            | 站点接入、资源控制器、操作协调和状态报告                      |
-| Kubernetes         | 调度、命名空间、配额、持久卷、工作负载和 Leader Lease         |
-| Codespace Agent    | Runtime Pod 的 PID 1，管理专属 Docker、Dev Container 和访问流 |
-| Gateway            | HTTP/WebSocket、SSH、SFTP 和 SSH 端口转发入口                  |
-| Image Mirror       | 按允许列表提供可共享的 OCI 镜像和 Feature 拉取缓存             |
-| Build Cache        | 按站点和用户隔离的构建结果与 Feature 成品缓存                  |
-| codespace-proto-go | Gitea 与 Manager 共享的公共业务协议                           |
-
 ```mermaid
 flowchart LR
-    U[用户] --> G[Gitea]
-    U --> I[集群入口]
-    I --> W[Gateway]
-    W -->|访问授权| M[Manager Leader]
-    M <-->|业务操作| G
-    M --> K[Kubernetes API]
+    U[用户] -->|创建和管理| G[Gitea]
+    U -->|浏览器或 SSH| W[Gateway]
+    M[Manager] -->|领取操作、上报结果、校验权限| G
+    M -->|管理运行资源| K[Kubernetes API]
     K --> P[Runtime Pod]
     P --> A[Agent]
-    A --> R[Runtime 内的 Docker 与 BuildKit]
+    A -->|控制流| M
+    W -->|申请授权和访问票据| M
+    W -->|转发用户连接| A
+    A --> R[专属 Docker 与 BuildKit]
     R --> D[Dev Container]
-    A --> V[PVC]
-    W -->|短期票据| A
-    A -->|OCI Feature| IM[Image Mirror]
+    A --> V[工作区 PVC]
+    A -->|拉取 Feature| IM[Image Mirror]
     R -->|拉取镜像| IM
-    R -->|构建结果| BC[Build Cache]
+    R -->|复用构建结果| BC[Build Cache]
 ```
 
-用户流量由 Gateway 直接连接当前 Agent，Manager 只处理控制与授权。Gitea 保存用户意图和结果，Kubernetes 保存运行资源，PVC 保存可恢复的环境数据；进程内状态均可从这些权威来源重建。
+Manager 主动向 Gitea 领取操作并报告进度。Agent 在 Runtime Pod 内管理专属 Docker 和开发容器。Gateway 向 Manager 取得与当前目标绑定的短期票据，再直接连接 Agent。这样 Manager 可以参与授权，而终端、文件传输和 WebSocket 数据无需经过 Manager 或 Gitea 中转。
 
 ### 实现验收点
 
-- 同一操作版本贯穿 Gitea、Codespace 自定义资源和 Agent 任务。
-- Gateway 数据流不经过 Manager 转发。
-- Manager 签发绑定当前运行目标的短期票据，Gateway 根据 Manager 返回的目标建立连接并转交请求，Agent 最终校验票据签名、身份、路由目标和目标版本。
-- Manager 重启后能从 Gitea 与 Kubernetes 恢复协调状态。
+- Gitea、Manager 和 Agent 能按实例与操作版本对应同一次启动。
+- Agent 核对票据对应的运行实例、Pod、访问目标及能力后才建立连接。
+- Manager 切换后能依据 Gitea 的操作记录和 Kubernetes 资源继续处理任务。
 
 ## 运行原则
 
-每个 Gitea 站点使用独立命名空间。每个 Runtime Pod 运行专属 Docker，负责构建和启动 Dev Container。环境模板决定隔离方式：Kata 与 Sysbox 选择带相应隔离标签的 RuntimeClass，Native 使用集群默认 CRI。Native 还可以把 Device Plugin 分配的设备通过 CDI 或手动映射传给主 Dev Container，额外的节点路径由管理员单独授权，见[Native 设备设计](runtime-platform.md#native-设备与-cdi)。
+每个接入站点使用独立的工作区命名空间。Gateway 和两类缓存组件在管理命名空间运行，站点按需引用。Kata 和 Sysbox 使用对应的 RuntimeClass；Native 使用集群默认容器运行时，适合需要直接使用设备的可信工作负载。设备与节点路径的授权范围见 [Native 设备与 CDI](runtime-platform.md#native-设备与-cdi)。
 
-恢复时沿用创建时的配置和实例专属 PVC，保持隔离方式、设备配置及工作区、Docker 和 IDE 数据一致。短期凭据和套接字保存在易失目录。Image Mirror 和 Build Cache 只存放可以重新生成的加速数据，因此恢复不依赖远程缓存。
+工作区 PVC 保存恢复所需的用户数据。Image Mirror 按配置缓存上游镜像和 Feature，Build Cache 按站点与用户隔离构建结果。两者各自可选，既不代替工作区存储，也不保证断网时能取得所有依赖。
 
 ### 实现验收点
 
-- 不同站点的资源、凭据和网络策略位于各自命名空间。
-- stop 保留 PVC，resume 使用同一工作区和内部 Docker 数据。
-- Runtime Pod 不获得节点容器运行时套接字或 Kubernetes API 凭据。
-- Native 的扩展资源由 Kubernetes 分配；设备传递和额外节点路径挂载分别遵循模板中的配置与管理员授权。
-- 清空 Image Mirror 或 Build Cache 不影响已有 Codespace 从 PVC 恢复。
+- 两个站点即使使用相同的 Gitea 数字 ID，也能分别定位各自的工作区和访问入口。
+- 停止后保留工作区卷，恢复时重新使用原卷和实例配置。
+- 关闭构建缓存仍可使用拉取缓存；缓存未命中时能在上游可达且有权访问的条件下拉取或构建。
